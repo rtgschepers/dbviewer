@@ -182,8 +182,8 @@ const colorName: Record<string, string> = {
 type EnvId = "none" | "local" | "staging" | "production";
 const ENV_PRESETS: { id: EnvId; label: string; color: ConnectionConfig["color"]; readOnly: boolean; hint: string }[] = [
   { id: "none", label: "None", color: "none", readOnly: false, hint: "No color, writes allowed" },
-  { id: "local", label: "Local", color: "green", readOnly: false, hint: "Green, writes allowed" },
-  { id: "staging", label: "Staging", color: "orange", readOnly: false, hint: "Orange, writes allowed" },
+  { id: "local", label: "Local", color: "blue", readOnly: false, hint: "Blue, writes allowed" },
+  { id: "staging", label: "Staging", color: "green", readOnly: false, hint: "Green, writes allowed" },
   { id: "production", label: "Production", color: "red", readOnly: true, hint: "Red, read-only" },
 ];
 /** The preset matching the current color + read-only, or "custom" when they were set by hand. */

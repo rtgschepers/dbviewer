@@ -18,6 +18,7 @@ import {
   type TestResult,
 } from "@/api";
 import { friendlyError } from "@/components/common/errors";
+import { sortConnections, sortProjects } from "@/lib/order";
 import { useUiStore } from "./ui";
 
 const ACTIVE_PROJECT_KEY = "ui:activeProject";
@@ -39,12 +40,19 @@ export const useProjectsStore = defineStore("projects", () => {
   const statuses = ref<Record<string, ConnectionStatus>>({});
   const activeProjectId = ref<string>("");
   const loaded = ref(false);
+  /** Projects were reordered by hand: list them by sortOrder instead of A-Z. */
+  const customProjectOrder = ref(false);
 
+  /** Projects in display order; use this rather than `projects` for anything the user sees. */
+  const sortedProjects = computed(() => sortProjects(projects.value, customProjectOrder.value));
   const activeProject = computed(() => projects.value.find((p) => p.id === activeProjectId.value) ?? null);
-  /** Connections of the active project, in sort order. */
-  const projectConnections = computed(() =>
-    connections.value.filter((c) => c.projectId === activeProjectId.value).sort((a, b) => a.sortOrder - b.sortOrder),
-  );
+  /** Connections of a project in display order. */
+  function connectionsOf(projectId: string): ConnectionConfig[] {
+    const custom = projects.value.find((p) => p.id === projectId)?.customOrder ?? false;
+    return sortConnections(connections.value.filter((c) => c.projectId === projectId), custom);
+  }
+  /** Connections of the active project, in display order. */
+  const projectConnections = computed(() => connectionsOf(activeProjectId.value));
 
   function getConnection(id: string): ConnectionConfig | undefined {
     return connections.value.find((c) => c.id === id);
@@ -125,12 +133,13 @@ export const useProjectsStore = defineStore("projects", () => {
       });
     }
     try {
-      const [ps, cs, st, saved, noPw] = await Promise.all([
+      const [ps, cs, st, saved, noPw, customOrder] = await Promise.all([
         projectApi.Projects(),
         connectionApi.Connections(""),
         connectionApi.ConnectionStatuses(),
         projectApi.GetUIState(ACTIVE_PROJECT_KEY),
         projectApi.GetUIState(NO_PASSWORD_KEY).catch(() => ""),
+        projectApi.CustomProjectOrder().catch(() => false),
       ]);
       try {
         noPassword = new Set(JSON.parse(noPw || "[]"));
@@ -138,9 +147,10 @@ export const useProjectsStore = defineStore("projects", () => {
         noPassword = new Set();
       }
       projects.value = ps;
+      customProjectOrder.value = customOrder;
       connections.value = cs;
       statuses.value = Object.fromEntries(st.map((s) => [s.connId, s]));
-      activeProjectId.value = ps.find((p) => p.id === saved)?.id ?? ps[0]?.id ?? "";
+      activeProjectId.value = ps.find((p) => p.id === saved)?.id ?? sortedProjects.value[0]?.id ?? "";
       loaded.value = true;
     } catch (e) {
       useUiStore().toast(`Failed to load projects: ${apiError(e).message}`, "error");
@@ -153,7 +163,7 @@ export const useProjectsStore = defineStore("projects", () => {
   }
 
   async function saveProject(p: Partial<Project> & { name: string }): Promise<Project> {
-    const saved = await projectApi.SaveProject({ id: "", sortOrder: 0, ...p });
+    const saved = await projectApi.SaveProject({ id: "", sortOrder: 0, customOrder: false, ...p });
     const i = projects.value.findIndex((x) => x.id === saved.id);
     if (i >= 0) projects.value[i] = saved;
     else projects.value.push(saved);
@@ -164,7 +174,7 @@ export const useProjectsStore = defineStore("projects", () => {
     await projectApi.DeleteProject(id);
     projects.value = projects.value.filter((p) => p.id !== id);
     connections.value = connections.value.filter((c) => c.projectId !== id);
-    if (activeProjectId.value === id) await setActiveProject(projects.value[0]?.id ?? "");
+    if (activeProjectId.value === id) await setActiveProject(sortedProjects.value[0]?.id ?? "");
   }
 
   /** Create (id "") or update. password: undefined = keep stored, "" = clear. */
@@ -289,16 +299,32 @@ export const useProjectsStore = defineStore("projects", () => {
     if (p) await saveProject({ ...p, name });
   }
 
-  /** Persists a new project order (ids in display order). */
+  /** Persists a new project order (ids in display order); from then on projects keep this order instead of A-Z. */
   async function reorderProjects(ids: string[]) {
+    const before = { list: projects.value, custom: customProjectOrder.value };
     const byId = new Map(projects.value.map((p) => [p.id, p]));
     projects.value = ids.map((id) => byId.get(id)!).filter(Boolean).map((p, i) => ({ ...p, sortOrder: i }));
-    await projectApi.ReorderProjects(ids);
+    customProjectOrder.value = true;
+    try {
+      await projectApi.ReorderProjects(ids);
+    } catch (e) {
+      projects.value = before.list;
+      customProjectOrder.value = before.custom;
+      throw e;
+    }
   }
 
-  /** Persists a new connection order within a project. */
+  /** Back to A-Z project order. */
+  async function resetProjectOrder() {
+    await projectApi.ResetProjectOrder();
+    customProjectOrder.value = false;
+  }
+
+  /** Persists a new connection order within a project; from then on that project keeps this order. */
   async function reorderConnections(projectId: string, ids: string[]) {
     const before = connections.value.map((c) => [c, c.sortOrder, c.projectId] as const);
+    const project = projects.value.find((p) => p.id === projectId);
+    const wasCustom = project?.customOrder ?? false;
     ids.forEach((id, i) => {
       const c = getConnection(id);
       if (c) {
@@ -306,6 +332,7 @@ export const useProjectsStore = defineStore("projects", () => {
         c.projectId = projectId;
       }
     });
+    if (project) project.customOrder = true;
     try {
       await connectionApi.ReorderConnections(projectId, ids);
     } catch (e) {
@@ -313,8 +340,16 @@ export const useProjectsStore = defineStore("projects", () => {
         c.sortOrder = so;
         c.projectId = pid;
       }
+      if (project) project.customOrder = wasCustom;
       throw e;
     }
+  }
+
+  /** Back to the default connection order (environment, then name) for one project. */
+  async function resetConnectionOrder(projectId: string) {
+    await connectionApi.ResetConnectionOrder(projectId);
+    const project = projects.value.find((p) => p.id === projectId);
+    if (project) project.customOrder = false;
   }
 
   function testConnection(cfg: ConnectionConfig): Promise<TestResult> {
@@ -334,11 +369,12 @@ export const useProjectsStore = defineStore("projects", () => {
 
   return {
     projects, connections, statuses, activeProjectId, loaded,
-    activeProject, projectConnections,
+    customProjectOrder, sortedProjects, activeProject, projectConnections, connectionsOf,
     getConnection, isReadOnly, isConnected, connColor,
     init, setActiveProject, saveProject, deleteProject,
     saveConnection, deleteConnection, duplicateConnection,
     connect, disconnect, testConnection, blankConnection,
     ensureConnected, withHostKeyTrust, renameProject, reorderProjects, reorderConnections, refreshConnection,
+    resetProjectOrder, resetConnectionOrder,
   };
 });

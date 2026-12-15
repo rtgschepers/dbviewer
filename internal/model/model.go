@@ -52,6 +52,8 @@ type Project struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	SortOrder int    `json:"sortOrder"`
+	// CustomOrder: connections follow sortOrder (set by dragging) instead of the environment + name default
+	CustomOrder bool `json:"customOrder"`
 }
 
 type SSHTunnel struct {

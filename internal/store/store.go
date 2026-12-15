@@ -46,7 +46,8 @@ const schemaSQL = `
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
-  sort_order INTEGER NOT NULL DEFAULT 0
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  custom_order INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS connections (
   id TEXT PRIMARY KEY,
@@ -98,12 +99,45 @@ func Open(dir string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("init state db: %w", err)
 	}
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate state db: %w", err)
+	}
 	s := &Store{db: db, dir: dir, secrets: newSecrets(dir)}
 	if err := s.ensureDefaultProject(); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return s, nil
+}
+
+// migrate adds columns that CREATE TABLE IF NOT EXISTS skips on databases from older builds.
+func migrate(db *sql.DB) error {
+	has, err := hasColumn(db, "projects", "custom_order")
+	if err != nil || has {
+		return err
+	}
+	// DEFAULT 0: existing sort_order values come from creation order, not a choice, so they start on the default sort
+	_, err = db.Exec(`ALTER TABLE projects ADD COLUMN custom_order INTEGER NOT NULL DEFAULT 0`)
+	return err
+}
+
+func hasColumn(db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -133,7 +167,7 @@ func (s *Store) ensureDefaultProject() error {
 // Projects
 
 func (s *Store) Projects() ([]model.Project, error) {
-	rows, err := s.db.Query(`SELECT id, name, sort_order FROM projects ORDER BY sort_order, name`)
+	rows, err := s.db.Query(`SELECT id, name, sort_order, custom_order FROM projects ORDER BY sort_order, name`)
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +175,7 @@ func (s *Store) Projects() ([]model.Project, error) {
 	out := []model.Project{}
 	for rows.Next() {
 		var p model.Project
-		if err := rows.Scan(&p.ID, &p.Name, &p.SortOrder); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.SortOrder, &p.CustomOrder); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -156,6 +190,7 @@ func (s *Store) SaveProject(p model.Project) (model.Project, error) {
 	}
 	if p.ID == "" {
 		p.ID = NewID()
+		p.CustomOrder = false
 		if err := s.db.QueryRow(`SELECT COALESCE(MAX(sort_order), -1) + 1 FROM projects`).Scan(&p.SortOrder); err != nil {
 			return p, err
 		}
@@ -169,7 +204,9 @@ func (s *Store) SaveProject(p model.Project) (model.Project, error) {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return p, model.Errf(model.ErrNotFound, "project %s not found", p.ID)
 	}
-	return p, nil
+	// custom_order only changes through reorder/reset, so report the stored value
+	err = s.db.QueryRow(`SELECT custom_order FROM projects WHERE id = ?`, p.ID).Scan(&p.CustomOrder)
+	return p, err
 }
 
 // DeleteProject deletes a project with its connections and saved queries.
@@ -200,6 +237,10 @@ func (s *Store) DeleteProject(id string) ([]string, error) {
 	return ids, nil
 }
 
+// customProjectOrderKey is the ui_state key set once the user reorders projects by hand.
+const customProjectOrderKey = "order:customProjects"
+
+// ReorderProjects stores a hand-picked project order, which replaces the A-Z default.
 func (s *Store) ReorderProjects(ids []string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -211,7 +252,21 @@ func (s *Store) ReorderProjects(ids []string) error {
 			return err
 		}
 	}
+	if _, err := tx.Exec(`INSERT INTO ui_state (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value`, customProjectOrderKey); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+// CustomProjectOrder reports whether projects follow sort_order instead of the A-Z default.
+func (s *Store) CustomProjectOrder() (bool, error) {
+	v, err := s.UIState(customProjectOrderKey)
+	return v != "", err
+}
+
+// ResetProjectOrder goes back to the A-Z default.
+func (s *Store) ResetProjectOrder() error {
+	return s.SetUIState(customProjectOrderKey, "")
 }
 
 // ---------------------------------------------------------------------------
@@ -478,6 +533,7 @@ func (s *Store) DeleteConnection(id string) error {
 	return err
 }
 
+// ReorderConnections stores a hand-picked connection order for projectID, which replaces its default order.
 func (s *Store) ReorderConnections(projectID string, ids []string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -489,7 +545,22 @@ func (s *Store) ReorderConnections(projectID string, ids []string) error {
 			return err
 		}
 	}
+	if _, err := tx.Exec(`UPDATE projects SET custom_order = 1 WHERE id = ?`, projectID); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+// ResetConnectionOrder puts the connections of projectID back on the default order.
+func (s *Store) ResetConnectionOrder(projectID string) error {
+	res, err := s.db.Exec(`UPDATE projects SET custom_order = 0 WHERE id = ?`, projectID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return model.Errf(model.ErrNotFound, "project %s not found", projectID)
+	}
+	return nil
 }
 
 // SSHKeyPassphrase returns the saved passphrase of an SSH key file ("" if none).

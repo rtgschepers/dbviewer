@@ -77,9 +77,15 @@ func (s *ConnectionService) DuplicateConnection(id string) (model.ConnectionConf
 	return ret(out, err)
 }
 
-// ReorderConnections sets sortOrder (and projectId, allowing moves between projects).
+// ReorderConnections sets sortOrder (and projectId, allowing moves between projects)
+// and turns on the custom connection order of projectId.
 func (s *ConnectionService) ReorderConnections(projectID string, ids []string) error {
 	return wrap(s.c.Store.ReorderConnections(projectID, ids))
+}
+
+// ResetConnectionOrder turns off the custom connection order of a project (back to environment, then name).
+func (s *ConnectionService) ResetConnectionOrder(projectID string) error {
+	return wrap(s.c.Store.ResetConnectionOrder(projectID))
 }
 
 // TestConnection opens and closes a temporary connection using cfg as given

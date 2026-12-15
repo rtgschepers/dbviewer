@@ -135,7 +135,9 @@ disconnect, connect failure (`error` set) and connection config change (disconne
 | `Projects()` | `Project[]` | ✅ sorted by sortOrder; there is always ≥ 1 ("Default" created on first run) |
 | `SaveProject(p)` | `Project` | ✅ `id: ""` creates |
 | `DeleteProject(id)` | `void` | ✅ deletes its connections (+ secrets, history) and saved queries; refuses the last project (`invalid_argument`) |
-| `ReorderProjects(ids)` | `void` | ✅ |
+| `ReorderProjects(ids)` | `void` | ✅ also turns on the custom project order |
+| `CustomProjectOrder()` | `boolean` | ✅ `true` once projects were reordered by hand; `false` = list them A-Z |
+| `ResetProjectOrder()` | `void` | ✅ back to A-Z |
 | `SavedQueries(projectId)` | `SavedQuery[]` | ✅ `""` = all |
 | `SaveQuery(q)` | `SavedQuery` | ✅ `id: ""` creates; `connId` optional |
 | `DeleteSavedQuery(id)` | `void` | ✅ |
@@ -151,7 +153,8 @@ disconnect, connect failure (`error` set) and connection config change (disconne
 | `SaveConnection(cfg)` | `ConnectionConfig` | ✅ `id: ""` creates. `password`: omit/`undefined` = keep stored, `""` = clear, value = save in the secrets file. Same for `ssh.password`, `ssh.keyPassphrase`. Closes an open pool (emits `conn:status`). Validates driver, color, SQLite path |
 | `DeleteConnection(id)` | `void` | ✅ also secrets + history. Close its tabs yourself (`tabs.closeConnection`) |
 | `DuplicateConnection(id)` | `ConnectionConfig` | ✅ "name copy", secrets copied |
-| `ReorderConnections(projectId, ids)` | `void` | ✅ also moves connections into `projectId` |
+| `ReorderConnections(projectId, ids)` | `void` | ✅ also moves connections into `projectId` and sets its `customOrder` |
+| `ResetConnectionOrder(projectId)` | `void` | ✅ clears the project's `customOrder` (back to environment, then name) |
 | `TestConnection(cfg)` | `TestResult {serverVersion, latencyMs, message}` | ✅ unsaved form state; `cfg.password` if set, else the stored one. Rejects with `db_error` + driver message |
 | `Connect(id, password)` | `ConnectionStatus` | ✅ password only used for `ask` mode |
 | `Disconnect(id)` | `void` | ✅ |
@@ -304,7 +307,9 @@ Shell-owned stores; the data agent may read and call them, not change them.
 **`useProjectsStore()`** (`stores/projects.ts`)
 - state: `projects: Project[]`, `connections: ConnectionConfig[]` (all projects),
   `statuses: Record<connId, ConnectionStatus>`, `activeProjectId`, `loaded`
-- getters: `activeProject`, `projectConnections`
+- getters: `activeProject`, `projectConnections`, `sortedProjects`, `connectionsOf(projectId)`, `customProjectOrder`
+  (display order lives in `lib/order.ts`: projects A-Z, connections Local/Staging/Production by color then name,
+  unless the list was reordered by hand)
 - `getConnection(id)`, `isReadOnly(id)`, `isConnected(id)`,
   `connColor(id)` → CSS value like `var(--conn-red)` (use as `style="--conn: …"`)
 - actions: `init()`, `setActiveProject(id)`, `saveProject(p)`, `deleteProject(id)`,

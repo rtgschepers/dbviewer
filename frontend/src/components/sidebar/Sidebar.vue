@@ -992,6 +992,7 @@ function openMenu(r: Row, x: number, y: number) {
         { separator: true },
         { id: "edit", label: "Edit…", icon: "edit" },
         { id: "duplicate", label: "Duplicate", icon: "copy" },
+        ...(projects.activeProject?.customOrder ? [{ id: "defaultOrder", label: "Sort by environment" }] : []),
         { id: "delete", label: "Delete…", icon: "trash", danger: true },
       ],
       run: async (id) => {
@@ -1014,6 +1015,8 @@ function openMenu(r: Row, x: number, y: number) {
             const d = await projects.duplicateConnection(c.id);
             ui.toast(`Created "${d.name}"`, "success");
           } catch (e) { ui.toast(apiError(e).message, "error"); }
+        } else if (id === "defaultOrder") {
+          try { await projects.resetConnectionOrder(projects.activeProjectId); } catch (e) { ui.toast(apiError(e).message, "error"); }
         } else if (id === "delete") await deleteConn(c.id);
       },
     };
@@ -1113,19 +1116,20 @@ function onContext(e: MouseEvent, r: Row) {
 // ---- project switcher ---------------------------------------------------------------
 const projMenu = ref<{ x: number; y: number } | null>(null);
 const projItems = computed<MenuItem[]>(() => {
-  const list: MenuItem[] = projects.projects.map((p) => ({
+  const list: MenuItem[] = projects.sortedProjects.map((p) => ({
     id: `p:${p.id}`,
     label: p.name,
     icon: p.id === projects.activeProjectId ? "check" : undefined,
   }));
-  const idx = projects.projects.findIndex((p) => p.id === projects.activeProjectId);
+  const idx = projects.sortedProjects.findIndex((p) => p.id === projects.activeProjectId);
   return [
     ...list,
     { separator: true },
     { id: "new", label: "New project…", icon: "plus" },
     { id: "rename", label: "Rename project…", icon: "edit" },
     { id: "up", label: "Move up", disabled: idx <= 0 },
-    { id: "down", label: "Move down", disabled: idx < 0 || idx >= projects.projects.length - 1 },
+    { id: "down", label: "Move down", disabled: idx < 0 || idx >= projects.sortedProjects.length - 1 },
+    ...(projects.customProjectOrder ? [{ id: "sortAZ", label: "Sort A–Z" }] : []),
     { id: "delete", label: "Delete project…", icon: "trash", danger: true, disabled: projects.projects.length <= 1 },
   ];
 });
@@ -1140,11 +1144,13 @@ async function projAction(id: string) {
   else if (id === "new") projDlg.value = { mode: "new", name: "", busy: false, error: "" };
   else if (id === "rename" && cur) projDlg.value = { mode: "rename", name: cur.name, busy: false, error: "" };
   else if ((id === "up" || id === "down") && cur) {
-    const ids = projects.projects.map((p) => p.id);
+    const ids = projects.sortedProjects.map((p) => p.id);
     const i = ids.indexOf(cur.id);
     const j = id === "up" ? i - 1 : i + 1;
     [ids[i], ids[j]] = [ids[j], ids[i]];
     try { await projects.reorderProjects(ids); } catch (e) { ui.toast(apiError(e).message, "error"); }
+  } else if (id === "sortAZ") {
+    try { await projects.resetProjectOrder(); } catch (e) { ui.toast(apiError(e).message, "error"); }
   } else if (id === "delete" && cur) {
     const n = projects.connections.filter((c) => c.projectId === cur.id).length;
     const ok = await ui.confirm({

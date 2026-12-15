@@ -92,7 +92,7 @@ const commands = computed<Cmd[]>(() => [
   },
   { id: "settings", label: "Settings…", hint: kbd("⌘,"), noFocus: true, run: () => ui.openModal("settings") },
   { id: "shortcuts", label: "Keyboard shortcuts", hint: kbd("⌘/"), noFocus: true, run: () => ui.openModal("shortcuts") },
-  ...projects.projects
+  ...projects.sortedProjects
     .filter((p) => p.id !== projects.activeProjectId)
     .map((p) => ({ id: `project:${p.id}`, label: `Switch to project: ${p.name}`, noFocus: true, run: () => void projects.setActiveProject(p.id) })),
 ]);

@@ -38,9 +38,20 @@ func (s *ProjectService) DeleteProject(id string) error {
 	return wrap(err)
 }
 
-// ReorderProjects sets sortOrder to the index in ids.
+// ReorderProjects sets sortOrder to the index in ids and turns on the custom project order.
 func (s *ProjectService) ReorderProjects(ids []string) error {
 	return wrap(s.c.Store.ReorderProjects(ids))
+}
+
+// CustomProjectOrder reports whether projects follow sortOrder; false means A-Z.
+func (s *ProjectService) CustomProjectOrder() (bool, error) {
+	v, err := s.c.Store.CustomProjectOrder()
+	return ret(v, err)
+}
+
+// ResetProjectOrder turns off the custom project order (back to A-Z).
+func (s *ProjectService) ResetProjectOrder() error {
+	return wrap(s.c.Store.ResetProjectOrder())
 }
 
 // SavedQueries lists saved queries of a project ("" = all), ordered by name.
@@ -61,7 +72,7 @@ func (s *ProjectService) DeleteSavedQuery(id string) error {
 
 // GetUIState returns an opaque frontend-owned value ("" if unset).
 // Suggested keys: "tabs:<projectId>", "colwidths:<connId>:<schema>.<table>",
-// "filters:<connId>:<schema>.<table>", "ui:prefs".
+// "filters:<connId>:<schema>.<table>", "ui:prefs". Keys starting with "order:" belong to the backend.
 func (s *ProjectService) GetUIState(key string) (string, error) {
 	v, err := s.c.Store.UIState(key)
 	return ret(v, err)

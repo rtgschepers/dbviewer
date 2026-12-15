@@ -9,6 +9,7 @@ import { useUiStore } from "@/stores/ui";
 import { CONN_COLORS, DRIVER_BADGE, DRIVER_LABEL } from "@/types";
 import Icon from "@/components/common/Icon.vue";
 import Modal from "@/components/common/Modal.vue";
+import TextInput from "@/components/common/TextInput.vue";
 import { invalidate } from "@/components/sidebar/schemaCache";
 import { friendlyError } from "@/components/common/errors";
 
@@ -233,14 +234,40 @@ function buildConfig(forTest = false): ConnectionConfig {
   return c;
 }
 
-function validate(): string {
+// ---- required fields: only those the current driver / mode shows ----
+type Field = "name" | "filePath" | "host" | "socket" | "user" | "database" | "sshHost" | "keyPath" | "sshPw";
+const required = computed(() => {
   const c = form.value;
-  if (!c.name.trim()) return "Name is required";
-  if (c.driver === "sqlite") return c.filePath.trim() ? "" : "SQLite file path is required";
-  if (netMode.value === "socket" && !c.socket.trim()) return "Socket path is required";
-  if (c.ssh.enabled && !c.ssh.host.trim()) return "SSH host is required";
-  return "";
-}
+  const has = (v: string) => !!v.trim();
+  const list: { key: Field; label: string; filled: boolean }[] = [{ key: "name", label: "Name", filled: has(c.name) }];
+  if (c.driver === "sqlite") {
+    list.push({ key: "filePath", label: "Database file", filled: has(c.filePath) });
+    return list;
+  }
+  if (netMode.value === "tcp") list.push({ key: "host", label: "Host", filled: has(c.host) });
+  else list.push({ key: "socket", label: "Socket path", filled: has(c.socket) });
+  list.push({ key: "user", label: "User", filled: has(c.user) });
+  list.push({ key: "database", label: "Database", filled: has(c.database) });
+  if (c.ssh.enabled) {
+    list.push({ key: "sshHost", label: "SSH host", filled: has(c.ssh.host) });
+    if (c.ssh.authMethod === "key") list.push({ key: "keyPath", label: "Key file", filled: has(c.ssh.keyPath) });
+    // A saved password counts until the field is edited; not trimmed, since spaces are valid in a password.
+    if (c.ssh.authMethod === "password")
+      list.push({ key: "sshPw", label: "SSH password", filled: sshPwTouched.value ? sshPw.value !== "" : !!c.ssh.hasPassword });
+  }
+  return list;
+});
+const missing = computed(() => required.value.filter((f) => !f.filled).map((f) => f.label));
+const missingText = computed(() => {
+  const m = missing.value;
+  if (!m.length) return "";
+  return `Fill in ${m.length === 1 ? m[0] : `${m.slice(0, -1).join(", ")} and ${m[m.length - 1]}`}`;
+});
+// Empty fields turn red only after the user leaves them or tries to save, not on a fresh form.
+const left = ref(new Set<Field>());
+const tried = ref(false);
+const bad = (k: Field) => (tried.value || left.value.has(k)) && required.value.some((f) => f.key === k && !f.filled);
+const leave = (k: Field) => left.value.add(k);
 
 async function runTest() {
   if (test.value.state === "running") return;
@@ -274,8 +301,9 @@ async function runTest() {
 
 async function save() {
   if (busy.value) return;
-  error.value = validate();
-  if (error.value) return;
+  error.value = "";
+  tried.value = true;
+  if (missing.value.length) return;
   busy.value = true;
   try {
     const saved = await projects.saveConnection(buildConfig());
@@ -486,12 +514,10 @@ function onKey(e: KeyboardEvent) {
       <div data-envbox class="pastewrap">
         <div class="paste" :class="{ focus: envFocus }">
           <Icon name="link" class="dim" />
-          <input
+          <TextInput
             v-model="envText"
             class="paste-in selectable mono"
             placeholder="Paste connection URL or .env"
-            spellcheck="false"
-            autocomplete="off"
             @focus="envFocus = true"
             @blur="envFocus = false"
             @paste="onEnvPaste"
@@ -510,24 +536,24 @@ function onKey(e: KeyboardEvent) {
 
       <!-- 3. connection card -->
       <div class="card pad">
-        <div class="f"><label>Name</label><input v-model="form.name" class="input" placeholder="my-database" data-autofocus /></div>
+        <div class="f"><label>Name<span class="req">*</span></label><TextInput v-model="form.name" class="input" :class="{ bad: bad('name') }" placeholder="my-database" data-autofocus @blur="leave('name')" /></div>
 
         <template v-if="!isSqlite">
           <div v-if="netMode === 'tcp'" class="hostrow">
-            <div class="f"><label>Host</label><input v-model="form.host" class="input" placeholder="127.0.0.1" /></div>
-            <div class="f"><label>Port</label><input v-model="portStr" class="input" inputmode="numeric" :placeholder="String(defaultPort)" /></div>
+            <div class="f"><label>Host<span class="req">*</span></label><TextInput v-model="form.host" class="input" :class="{ bad: bad('host') }" placeholder="127.0.0.1" @blur="leave('host')" /></div>
+            <div class="f"><label>Port</label><TextInput v-model="portStr" class="input" inputmode="numeric" :placeholder="String(defaultPort)" /></div>
           </div>
           <div v-else class="f">
-            <label>Socket path</label>
-            <input v-model="form.socket" class="input mono" :placeholder="socketPlaceholder" spellcheck="false" />
+            <label>Socket path<span class="req">*</span></label>
+            <TextInput v-model="form.socket" class="input mono" :class="{ bad: bad('socket') }" :placeholder="socketPlaceholder" @blur="leave('socket')" />
           </div>
 
           <div class="row2">
-            <div class="f"><label>User</label><input v-model="form.user" class="input" autocomplete="off" /></div>
+            <div class="f"><label>User<span class="req">*</span></label><TextInput v-model="form.user" class="input" :class="{ bad: bad('user') }" @blur="leave('user')" /></div>
             <div class="f">
               <label>Password</label>
               <div class="pwbox">
-                <input
+                <TextInput
                   v-model="pw"
                   :type="showPw ? 'text' : 'password'"
                   class="input"
@@ -552,13 +578,16 @@ function onKey(e: KeyboardEvent) {
             </div>
           </div>
 
-          <div class="f"><label>Database</label><input v-model="form.database" class="input" :placeholder="driver === 'postgres' ? 'postgres' : ''" /></div>
+          <div class="f">
+            <label>Database<span class="req">*</span></label>
+            <TextInput v-model="form.database" class="input" :class="{ bad: bad('database') }" @blur="leave('database')" />
+          </div>
         </template>
 
         <div v-else class="f">
-          <label>Database file</label>
+          <label>Database file<span class="req">*</span></label>
           <div class="fileRow">
-            <input v-model="form.filePath" class="input mono" placeholder="/path/to/database.sqlite" spellcheck="false" />
+            <TextInput v-model="form.filePath" class="input mono" :class="{ bad: bad('filePath') }" placeholder="/path/to/database.sqlite" @blur="leave('filePath')" />
             <button type="button" class="btn" @click="browse">Browse…</button>
           </div>
         </div>
@@ -578,11 +607,11 @@ function onKey(e: KeyboardEvent) {
         </div>
         <div v-if="form.ssh.enabled" class="cardbody">
           <div class="hostrow">
-            <div class="f"><label>SSH host</label><input v-model="form.ssh.host" class="input" placeholder="host or ~/.ssh/config alias" /></div>
-            <div class="f"><label>Port</label><input v-model="sshPortStr" class="input" inputmode="numeric" placeholder="22" /></div>
+            <div class="f"><label>SSH host<span class="req">*</span></label><TextInput v-model="form.ssh.host" class="input" :class="{ bad: bad('sshHost') }" placeholder="host or ~/.ssh/config alias" @blur="leave('sshHost')" /></div>
+            <div class="f"><label>Port</label><TextInput v-model="sshPortStr" class="input" inputmode="numeric" placeholder="22" /></div>
           </div>
           <div class="row2">
-            <div class="f"><label>SSH user</label><input v-model="form.ssh.user" class="input" placeholder="from ~/.ssh/config" /></div>
+            <div class="f"><label>SSH user</label><TextInput v-model="form.ssh.user" class="input" placeholder="from ~/.ssh/config" /></div>
             <div class="f">
               <label>Authentication</label>
               <select v-model="form.ssh.authMethod" class="input">
@@ -594,15 +623,15 @@ function onKey(e: KeyboardEvent) {
           </div>
           <div v-if="form.ssh.authMethod === 'auto'" class="sub hintline">Uses ssh-agent, then your default ~/.ssh keys and ~/.ssh/config. User and port may stay empty.</div>
           <div v-if="form.ssh.authMethod === 'key'" class="row2">
-            <div class="f"><label>Key file</label><input v-model="form.ssh.keyPath" class="input mono" placeholder="~/.ssh/id_ed25519" spellcheck="false" /></div>
+            <div class="f"><label>Key file<span class="req">*</span></label><TextInput v-model="form.ssh.keyPath" class="input mono" :class="{ bad: bad('keyPath') }" placeholder="~/.ssh/id_ed25519" @blur="leave('keyPath')" /></div>
             <div class="f">
               <label>Passphrase</label>
-              <input v-model="sshPass" type="password" class="input" autocomplete="new-password" :placeholder="form.ssh.hasKeyPassphrase && !sshPassTouched ? '•••••••• (saved)' : 'none'" @input="sshPassTouched = true" />
+              <TextInput v-model="sshPass" type="password" class="input" autocomplete="new-password" :placeholder="form.ssh.hasKeyPassphrase && !sshPassTouched ? '•••••••• (saved)' : 'none'" @input="sshPassTouched = true" />
             </div>
           </div>
           <div v-if="form.ssh.authMethod === 'password'" class="f">
-            <label>SSH password</label>
-            <input v-model="sshPw" type="password" class="input" autocomplete="new-password" :placeholder="form.ssh.hasPassword && !sshPwTouched ? '•••••••• (saved)' : ''" @input="sshPwTouched = true" />
+            <label>SSH password<span class="req">*</span></label>
+            <TextInput v-model="sshPw" type="password" class="input" :class="{ bad: bad('sshPw') }" autocomplete="new-password" :placeholder="form.ssh.hasPassword && !sshPwTouched ? '•••••••• (saved)' : ''" @input="sshPwTouched = true" @blur="leave('sshPw')" />
           </div>
 
           <div v-if="sshTest.state === 'ok' || sshTest.state === 'warn' || (sshTest.state === 'fail' && sshTest.text)" data-sshresult class="result" :class="sshTest.state">
@@ -711,7 +740,8 @@ function onKey(e: KeyboardEvent) {
           <pre v-if="showRaw" class="selectable m-0 mt-1 whitespace-pre-wrap break-all font-mono text-[11px] text-tx">{{ test.raw }}</pre>
         </template>
       </div>
-      <div v-if="error" class="result fail">{{ error }}</div>
+      <div v-if="tried && missingText" class="result fail">{{ missingText }}</div>
+      <div v-else-if="error" class="result fail">{{ error }}</div>
       <button type="submit" class="hidden" tabindex="-1" aria-hidden="true" />
     </form>
 
@@ -729,7 +759,7 @@ function onKey(e: KeyboardEvent) {
           <button class="btn ghost !text-danger" :disabled="busy" @click="remove">Delete</button>
         </template>
         <button class="btn" @click="ui.closeModal()">Cancel</button>
-        <button class="btn primary" :disabled="!ready || busy" @click="save">Save</button>
+        <button class="btn primary" :disabled="!ready || busy || !!missingText" :title="missingText || undefined" @click="save">Save</button>
       </div>
     </template>
   </Modal>
@@ -739,6 +769,9 @@ function onKey(e: KeyboardEvent) {
 .cm { --ctl: 32px; display: flex; flex-direction: column; gap: 12px; }
 .f { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .f > label, .lbl { font-size: 11px; color: var(--dim); font-weight: 500; }
+.req { margin-left: 2px; color: color-mix(in srgb, var(--danger) 70%, var(--dim)); }
+.input.bad, .input.bad:focus { border-color: var(--danger); }
+.input.bad:focus { box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 25%, transparent); }
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .row2.top { grid-template-columns: 1.35fr 1fr; }
 .hostrow { display: grid; grid-template-columns: 1fr 90px; gap: 12px; }

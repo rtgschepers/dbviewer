@@ -37,7 +37,7 @@ Grab the build for your platform from the [latest release](https://github.com/AV
 | Windows | `DB-Viewer-windows-x64-setup.exe` or `-portable.zip` |
 | Linux | `DB-Viewer-linux-amd64.deb` or `.tar.gz` (needs GTK 4 + WebKitGTK 6) |
 
-The builds are not code-signed yet. On macOS, after moving the app to Applications:
+Release builds are not code-signed, so macOS asks for Keychain access again after each update. After moving the app to Applications:
 
 ```sh
 xattr -dr com.apple.quarantine "/Applications/DB Viewer.app"
@@ -54,6 +54,8 @@ wails3 doctor            # checks platform dependencies
 wails3 task dev          # desktop window with hot reload
 wails3 task package      # production build in bin/
 ```
+
+On macOS, saved passwords go in the Keychain. Run `wails3 task darwin:setup:signing` once before your first build so the Keychain keeps trusting the app after a rebuild. Copied to another Mac, these builds still need the quarantine step above.
 
 `wails3 task dev:browser` runs the UI in a normal browser at http://localhost:9245 with the Go backend in server mode.
 

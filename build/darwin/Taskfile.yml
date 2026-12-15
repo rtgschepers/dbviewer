@@ -6,6 +6,8 @@ includes:
 vars:
   # Docker image for cross-compilation (used when building on non-macOS)
   CROSS_IMAGE: wails-cross
+  # Self-signed identity from setup:signing; a stable signature keeps Keychain access across rebuilds.
+  DEFAULT_SIGN_IDENTITY: DB Viewer Code Signing
 
 tasks:
   build:
@@ -174,15 +176,77 @@ tasks:
         fi
       - cp "{{.BIN_DIR}}/{{.APP_NAME}}" "{{.BIN_DIR}}/{{.BUNDLE_NAME}}.app/Contents/MacOS"
       - cp build/darwin/Info.plist "{{.BIN_DIR}}/{{.BUNDLE_NAME}}.app/Contents"
-      - task: '{{if eq OS "darwin"}}codesign:adhoc{{else}}codesign:skip{{end}}'
+      - task: '{{if eq OS "darwin"}}codesign{{else}}codesign:skip{{end}}'
 
-  codesign:adhoc:
-    summary: Ad-hoc signs the app bundle (macOS only)
+  codesign:
+    summary: Signs the app with SIGN_IDENTITY, the setup:signing identity, or ad-hoc (macOS only)
     internal: true
     cmds:
       - xattr -cr "{{.BIN_DIR}}/{{.BUNDLE_NAME}}.app"
-      - codesign --force --deep --sign - "{{.BIN_DIR}}/{{.BUNDLE_NAME}}.app"
+      - |
+        app="{{.BIN_DIR}}/{{.BUNDLE_NAME}}.app"
+        id="{{.SIGN_IDENTITY}}"
+        name="$id"
+        if [ -z "$id" ]; then
+          name="{{.DEFAULT_SIGN_IDENTITY}}"
+          # Sign by hash: signing by name fails when the keychain holds two certificates with that name.
+          id=$(security find-identity -v -p codesigning | awk -v n="\"$name\"" 'index($0, n) { print $2; exit }')
+        fi
+        if [ -z "$id" ] || [ "$id" = "-" ]; then
+          echo "Signing ad-hoc; the Keychain will ask again after each rebuild. Run 'wails3 task darwin:setup:signing' once to fix this."
+          id="-"
+        else
+          echo "Signing with \"$name\""
+        fi
+        codesign --force --deep --sign "$id" "$app"
       - codesign --verify --deep --strict "{{.BIN_DIR}}/{{.BUNDLE_NAME}}.app"
+    vars:
+      # SIGN_IDENTITY (var or env) overrides the default; "-" forces ad-hoc.
+      SIGN_IDENTITY: '{{.SIGN_IDENTITY | default ""}}'
+
+  setup:signing:
+    summary: Creates a self-signed signing identity in the login keychain (run once)
+    desc: |
+      Keeps Keychain access across rebuilds. Files go to ~/.config/dbviewer-signing; macOS asks once to trust the certificate.
+    platforms: [darwin]
+    cmds:
+      - |
+        set -eu
+        name="{{.DEFAULT_SIGN_IDENTITY}}"
+        if security find-identity -v -p codesigning | grep -qF "\"$name\""; then
+          echo "Code-signing identity \"$name\" already exists"
+          exit 0
+        fi
+        dir="$HOME/.config/dbviewer-signing"
+        p12="$dir/dbviewer-signing.p12"
+        crt="$dir/dbviewer-signing.crt"
+        keychain="$HOME/Library/Keychains/login.keychain-db"
+        # A rerun after a failed import or a declined trust prompt reuses the files instead of adding a second identity.
+        if [ -e "$p12" ] && [ -e "$crt" ]; then
+          echo "Reusing $p12"
+        else
+          mkdir -p "$dir"
+          chmod 700 "$dir"
+          printf '%s\n' '[req]' 'distinguished_name = dn' 'prompt = no' 'x509_extensions = ext' \
+            '[dn]' "CN = $name" \
+            '[ext]' 'basicConstraints = critical,CA:false' 'keyUsage = critical,digitalSignature' \
+            'extendedKeyUsage = critical,codeSigning' > "$dir/req.cnf"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -config "$dir/req.cnf" \
+            -keyout "$dir/dbviewer-signing.key" -out "$crt"
+          openssl rand -hex 24 > "$dir/p12-password"
+          # Legacy PBE and SHA1 MAC: security import rejects the OpenSSL 3 defaults.
+          openssl pkcs12 -export -name "$name" -inkey "$dir/dbviewer-signing.key" -in "$crt" \
+            -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1 \
+            -passout file:"$dir/p12-password" -out "$p12"
+          rm -f "$dir/dbviewer-signing.key" "$dir/req.cnf"
+          chmod 600 "$p12" "$dir/p12-password" "$crt"
+        fi
+        if ! security find-certificate -c "$name" "$keychain" >/dev/null 2>&1; then
+          security import "$p12" -k "$keychain" -P "$(cat "$dir/p12-password")" -T /usr/bin/codesign
+        fi
+        echo "Approve the trust prompt from macOS"
+        security add-trusted-cert -r trustRoot -p codeSign -k "$keychain" "$crt"
+        security find-identity -v -p codesigning | grep -F "\"$name\""
 
   codesign:skip:
     summary: Skips codesigning when cross-compiling

@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -28,15 +29,43 @@ type Secrets interface {
 	Get(key string) (string, bool, error)
 	Set(key, value string) error
 	Delete(key string) error
+	// Keys lists the stored keys without reading values (cheaper than All in the Keychain).
+	Keys() ([]string, error)
 	All() (map[string]string, error)
 }
 
-// newSecrets returns the secrets store: a JSON file (secrets.json, mode 0600) in
-// the data dir (mode 0700). The macOS Keychain is deliberately not used: an
-// ad-hoc signed app gets a Keychain prompt on every access, and the Keychain is
-// never read (not even to migrate), so no prompt can appear.
-func newSecrets(dir string) Secrets {
-	return &fileSecrets{path: filepath.Join(dir, "secrets.json")}
+// migrateFileSecrets removes the file only after every entry reached dst, so a failed run is retried on the next start.
+func migrateFileSecrets(src *fileSecrets, dst Secrets) error {
+	if _, err := os.Stat(src.path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	m, err := src.All()
+	if err != nil {
+		return fmt.Errorf("read %s: %w", src.path, err)
+	}
+	failed := map[string]string{}
+	var firstErr error
+	for k, v := range m {
+		if err := dst.Set(k, v); err != nil {
+			failed[k] = v
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	if firstErr != nil {
+		// Keep only the failed entries, so a retry can't overwrite or bring back values changed or deleted since.
+		if len(failed) < len(m) {
+			src.mu.Lock()
+			_ = src.save(failed)
+			src.mu.Unlock()
+		}
+		return fmt.Errorf("%d of %d secrets not moved to the Keychain, kept in %s: %w", len(failed), len(m), src.path, firstErr)
+	}
+	if err := os.Remove(src.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 type fileSecrets struct {
@@ -130,6 +159,18 @@ func (f *fileSecrets) Delete(key string) error {
 	}
 	delete(m, key)
 	return f.save(m)
+}
+
+func (f *fileSecrets) Keys() ([]string, error) {
+	m, err := f.All()
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	return keys, nil
 }
 
 func (f *fileSecrets) All() (map[string]string, error) {

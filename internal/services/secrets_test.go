@@ -9,7 +9,7 @@ import (
 	"dbviewer/internal/model"
 )
 
-// Secrets live in secrets.json (0600) in the data dir (0700); no Keychain. A
+// Test builds keep secrets in secrets.json (0600) in the data dir (0700); the Keychain is release-only. A
 // password that is not in the file (e.g. it used to be in the Keychain) makes
 // Connect ask for it (password_required) and accept it as an argument.
 func TestSecretsFileOnly(t *testing.T) {

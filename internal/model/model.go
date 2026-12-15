@@ -32,7 +32,7 @@ const (
 
 // Password modes.
 const (
-	PasswordSave = "save" // stored in the app's secrets file (empty password = nothing stored)
+	PasswordSave = "save" // stored in the app's secret store (empty password = nothing stored)
 	PasswordAsk  = "ask"  // asked on every connect, passed to Connect()
 )
 
@@ -66,7 +66,7 @@ type SSHTunnel struct {
 	// like OpenSSH; "agent" and "" are accepted as aliases) | "key" | "password"
 	AuthMethod string `json:"authMethod"`
 	KeyPath    string `json:"keyPath"`
-	// Write-only secrets (stored in the secrets file). nil = keep the stored value,
+	// Write-only secrets (kept in the secret store). nil = keep the stored value,
 	// "" = clear it, other = set it. Never returned by the backend.
 	Password      *string `json:"password,omitempty"`
 	KeyPassphrase *string `json:"keyPassphrase,omitempty"`

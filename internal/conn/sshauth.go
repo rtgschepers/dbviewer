@@ -221,7 +221,7 @@ func (m *Manager) passphraseSource(path string, explicit *string) (string, bool)
 }
 
 // ProvideKeyPassphrase checks a passphrase against the key file and keeps it for
-// this session (remember=true also saves it in the secrets file).
+// this session (remember=true also saves it in the secret store).
 func (m *Manager) ProvideKeyPassphrase(path, passphrase string, remember bool) error {
 	path = expandHome(path)
 	pem, err := os.ReadFile(path)

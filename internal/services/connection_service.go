@@ -29,7 +29,7 @@ func (s *ConnectionService) GetConnection(id string) (model.ConnectionConfig, er
 }
 
 // SaveConnection creates (id "") or updates a connection and returns the stored
-// version. password: omit/null = keep, "" = clear, value = save in the secrets file.
+// version. password: omit/null = keep, "" = clear, value = save in the secret store.
 // An open pool for this connection is closed (it reconnects on next use).
 func (s *ConnectionService) SaveConnection(cfg model.ConnectionConfig) (model.ConnectionConfig, error) {
 	out, err := s.c.Store.SaveConnection(cfg)
@@ -146,7 +146,7 @@ func (s *ConnectionService) TestSSH(ctx context.Context, cfg model.ConnectionCon
 // ProvideKeyPassphrase supplies the passphrase of an encrypted SSH key file
 // (after a passphrase_required error / "ssh:passphrase" event). It is checked
 // against the file and kept for this app session; remember=true also stores it
-// in the secrets file. Retry Connect/TestConnection/TestSSH afterwards.
+// in the secret store. Retry Connect/TestConnection/TestSSH afterwards.
 // Rejects with invalid_argument on a wrong passphrase.
 func (s *ConnectionService) ProvideKeyPassphrase(keyPath string, passphrase string, remember bool) error {
 	return wrap(s.c.Conns.ProvideKeyPassphrase(keyPath, passphrase, remember))

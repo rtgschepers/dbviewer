@@ -1,6 +1,6 @@
 // Package store persists app state (projects, connections, history, saved queries,
-// UI state) in a SQLite file and secrets in secrets.json (0600) in the same data
-// directory (0700). The macOS Keychain is not used.
+// UI state) in a SQLite file; secrets go to the macOS Keychain in production builds
+// and to secrets.json (0600) in the data directory (0700) otherwise.
 package store
 
 import (
@@ -250,9 +250,9 @@ func (s *Store) Connections(projectID string) ([]model.ConnectionConfig, error) 
 		return nil, err
 	}
 	rows.Close()
-	if secrets, err := s.secrets.All(); err == nil {
+	if keys, err := s.secretKeys(); err == nil {
 		for i := range out {
-			if s.syncSecretFlags(&out[i], secrets) {
+			if s.syncSecretFlags(&out[i], keys) {
 				s.storeFlags(out[i])
 			}
 		}
@@ -260,11 +260,24 @@ func (s *Store) Connections(projectID string) ([]model.ConnectionConfig, error) 
 	return out, nil
 }
 
+// secretKeys returns the set of stored secret keys.
+func (s *Store) secretKeys() (map[string]bool, error) {
+	keys, err := s.secrets.Keys()
+	if err != nil {
+		return nil, err
+	}
+	set := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		set[k] = true
+	}
+	return set, nil
+}
+
 // syncSecretFlags makes hasPassword / ssh.hasPassword / ssh.hasKeyPassphrase
-// reflect whether the secret really exists in the secrets file (flags saved by an
-// older build may point at the Keychain). Reports whether anything changed.
-func (s *Store) syncSecretFlags(c *model.ConnectionConfig, secrets map[string]string) bool {
-	has := func(kind string) bool { _, ok := secrets[secretKey(c.ID, kind)]; return ok }
+// reflect whether the secret really exists in the secret store (flags saved by an
+// older build may not match). Reports whether anything changed.
+func (s *Store) syncSecretFlags(c *model.ConnectionConfig, keys map[string]bool) bool {
+	has := func(kind string) bool { return keys[secretKey(c.ID, kind)] }
 	pw, sp, kp := has(secretPassword), has(secretSSHPassword), has(secretSSHPassphrase)
 	changed := c.HasPassword != pw || c.SSH.HasPassword != sp || c.SSH.HasKeyPassphrase != kp
 	c.HasPassword, c.SSH.HasPassword, c.SSH.HasKeyPassphrase = pw, sp, kp
@@ -312,7 +325,7 @@ func (s *Store) Connection(id string) (model.ConnectionConfig, error) {
 		return c, err
 	}
 	c.SortOrder, c.CreatedAt, c.UpdatedAt = so, ca, ua
-	if secrets, err := s.secrets.All(); err == nil && s.syncSecretFlags(&c, secrets) {
+	if keys, err := s.secretKeys(); err == nil && s.syncSecretFlags(&c, keys) {
 		s.storeFlags(c)
 	}
 	return c, nil
@@ -376,7 +389,7 @@ func Normalize(c *model.ConnectionConfig) error {
 }
 
 // SaveConnection creates (ID == "") or updates a connection. Write-only secrets in
-// cfg (Password, SSH.Password, SSH.KeyPassphrase) are applied to the secrets file:
+// cfg (Password, SSH.Password, SSH.KeyPassphrase) are applied to the secret store:
 // nil = keep, "" = delete, other = store.
 func (s *Store) SaveConnection(c model.ConnectionConfig) (model.ConnectionConfig, error) {
 	s.mu.Lock()
@@ -485,7 +498,7 @@ func (s *Store) SSHKeyPassphrase(path string) (string, error) {
 	return v, err
 }
 
-// SetSSHKeyPassphrase saves ("" = deletes) the passphrase of an SSH key file in the secrets file.
+// SetSSHKeyPassphrase saves ("" = deletes) the passphrase of an SSH key file in the secret store.
 func (s *Store) SetSSHKeyPassphrase(path, pass string) error {
 	if pass == "" {
 		return s.secrets.Delete("sshkey:" + path)
@@ -499,8 +512,7 @@ func (s *Store) Secret(connID, kind string) (string, error) {
 	return v, err
 }
 
-// SecretOK is Secret that also reports whether the secret exists in the file
-// (it does not for passwords that used to be in the Keychain).
+// SecretOK is Secret that also reports whether the secret exists in the secret store.
 func (s *Store) SecretOK(connID, kind string) (string, bool, error) {
 	v, ok, err := s.secrets.Get(secretKey(connID, kind))
 	if err != nil {

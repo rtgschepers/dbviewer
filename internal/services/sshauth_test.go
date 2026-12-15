@@ -249,7 +249,7 @@ func TestSSHEncryptedKeyPassphraseFlow(t *testing.T) {
 	if _, err := NewConnectionService(core2).TestSSH(f.ctx, sshCfg(f, host, port, "tunnel")); err == nil || !strings.HasPrefix(err.Error(), model.ErrPassphraseRequired) {
 		t.Fatalf("passphrase persisted without opt-in: %v", err)
 	}
-	// opt-in: remembered in the secrets file
+	// opt-in: remembered in the secret store
 	if err := f.cs.ProvideKeyPassphrase(keyPath, "correct horse", true); err != nil {
 		t.Fatal(err)
 	}

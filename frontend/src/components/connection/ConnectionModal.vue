@@ -141,6 +141,8 @@ onMounted(async () => {
   if ((form.value.ssh.authMethod as string) === "agent" || !form.value.ssh.authMethod) form.value.ssh.authMethod = "auto";
   hadPassword.value = cfg.hasPassword;
   netMode.value = cfg.socket ? "socket" : "tcp";
+  // Older connections left Host empty and connect to 127.0.0.1; show that so the required check passes.
+  if (isEdit && netMode.value === "tcp" && form.value.driver !== "sqlite" && !form.value.host.trim()) form.value.host = "127.0.0.1";
   advOpen.value = !!cfg.sslMode;
   ready.value = true;
 });

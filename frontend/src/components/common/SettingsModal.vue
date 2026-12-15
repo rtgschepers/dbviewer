@@ -13,6 +13,7 @@ import type { Theme } from "@/types";
 import { kbd } from "@/lib/kbd";
 import Modal from "./Modal.vue";
 import Icon from "./Icon.vue";
+import TextInput from "./TextInput.vue";
 
 const ui = useUiStore();
 
@@ -287,14 +288,14 @@ function reset() {
       <template v-if="settings.aiInline">
         <label for="set-ollama-url">Ollama URL</label>
         <div>
-          <input id="set-ollama-url" v-model="ollamaUrlDraft" class="input w-full mono" spellcheck="false" :placeholder="DEFAULT_OLLAMA_URL" @change="commitOllamaUrl" @keydown.enter="commitOllamaUrl" />
+          <TextInput id="set-ollama-url" v-model="ollamaUrlDraft" class="input w-full mono" :placeholder="DEFAULT_OLLAMA_URL" @change="commitOllamaUrl" @keydown.enter="commitOllamaUrl" />
           <div class="help">Your queries and relevant table/column names stay local at this URL.</div>
         </div>
 
         <label for="set-ollama-model">Model</label>
         <div>
           <div class="flex items-center gap-1.5">
-            <input id="set-ollama-model" v-model.trim="settings.ollamaModel" class="input mono flex-1" list="set-ollama-models" spellcheck="false" placeholder="e.g. qwen2.5-coder:1.5b" />
+            <TextInput id="set-ollama-model" v-model.trim="settings.ollamaModel" class="input mono flex-1" list="set-ollama-models" placeholder="e.g. qwen2.5-coder:1.5b" />
             <datalist id="set-ollama-models">
               <option v-for="m in ollamaModels" :key="m.name" :value="m.name">{{ [m.parameterSize, fmtSize(m.sizeBytes)].filter(Boolean).join(" · ") }}</option>
             </datalist>

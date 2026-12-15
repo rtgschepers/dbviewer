@@ -15,6 +15,8 @@ import { isMod } from "@/lib/keys";
 import { kbd } from "@/lib/kbd";
 import type { NavEntry } from "@/lib/fkNav";
 import RecordJsonEditor from "./RecordJsonEditor.vue";
+import TextInput from "@/components/common/TextInput.vue";
+import TextArea from "@/components/common/TextArea.vue";
 
 const props = defineProps<{
   columns: ResultColumn[]; row: GridRow | null; rowNumber: number; editable: boolean;
@@ -280,7 +282,7 @@ const pickTitle = (k: FieldEditor) => (k === "date" ? "Pick a date" : k === "tim
     </div>
     <div v-if="!row" class="dim rp-empty">Select a row to see it here.</div>
     <template v-else>
-      <div class="rp-s"><input v-model="filter" class="input" placeholder="Filter fields" style="width: 100%" /></div>
+      <div class="rp-s"><TextInput v-model="filter" class="input" placeholder="Filter fields" style="width: 100%" /></div>
       <div class="rp-body">
         <div v-for="{ c, i } in visible" :key="c.name" class="rp-f">
           <label>
@@ -306,21 +308,21 @@ const pickTitle = (k: FieldEditor) => (k === "date" ? "Pick a date" : k === "tim
               @update:model-value="onJsonInput(i, $event)" @commit="commitJson(i)" @blocked="onJsonBlocked(i)"
             />
             <!-- long text: auto-growing textarea -->
-            <textarea
+            <TextArea
               v-else-if="editors[i] === 'long'" :key="row.key + c.name + (i in fulls)" v-grow rows="1" class="input mono selectable rp-ta"
-              :class="{ nul: isNull(i), chg: row.changed?.[i], bad: errors[i] }" :value="drafts[i] ?? text(i)" :placeholder="isNull(i) ? 'NULL' : ''" spellcheck="false"
+              :class="{ nul: isNull(i), chg: row.changed?.[i], bad: errors[i] }" :value="drafts[i] ?? text(i)" :placeholder="isNull(i) ? 'NULL' : ''"
               :readonly="readOnlyField(i)" :title="readOnlyField(i) ? undefined : kbd('⌘↵ to apply')"
               @change="commit(i, $event)" @input="onInput(i, $event)" @click="onFieldClick($event, i)"
               @keydown.enter="isMod($event) && ($event.target as HTMLElement).blur()"
-            ></textarea>
+            />
             <template v-else>
-              <input
+              <TextInput
                 :key="row.key + c.name" class="input mono selectable"
                 :class="{ nul: isNull(i), chg: row.changed?.[i], num: editors[i] === 'num', bad: errors[i] }"
                 :value="drafts[i] ?? (isDefaultValue(value(i)) ? '' : text(i))" :readonly="readOnlyField(i)"
                 :inputmode="editors[i] === 'num' ? (c.kind === 'int' ? 'numeric' : 'decimal') : undefined"
                 :title="isBlob(i) ? 'Binary value (not editable as text)' : undefined"
-                :placeholder="isNull(i) ? 'NULL' : isDefaultValue(value(i)) ? 'DEFAULT' : ''" spellcheck="false"
+                :placeholder="isNull(i) ? 'NULL' : isDefaultValue(value(i)) ? 'DEFAULT' : ''"
                 @change="commit(i, $event)" @keydown.enter="($event.target as HTMLInputElement).blur()" @input="onInput(i, $event)" @click="onFieldClick($event, i)"
               />
               <span v-if="isDateKind(editors[i]) && !readOnlyField(i)" class="rp-pk">

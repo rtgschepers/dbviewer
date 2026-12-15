@@ -17,6 +17,7 @@ import { shortError } from "@/components/common/errors";
 import Icon from "@/components/common/Icon.vue";
 import Modal from "@/components/common/Modal.vue";
 import ContextMenu, { type MenuItem } from "@/components/common/ContextMenu.vue";
+import TextInput from "@/components/common/TextInput.vue";
 import { normQuery } from "@/components/common/fuzzy";
 import {
   cache, indexedTable, invalidate, isViewKind, k, kt, loadColumns, loadIndex, loadSchemas, loadTables, qualifiedName, quoteIdent,
@@ -176,7 +177,7 @@ async function refreshSchema(id: string, s: string) {
 const findOpen = ref(false);
 const findQuery = ref("");
 const filterMode = ref(false);
-const findInput = ref<HTMLInputElement | null>(null);
+const findInput = ref<InstanceType<typeof TextInput> | null>(null);
 const matchIdx = ref(0);
 const normFind = computed(() => normQuery(findQuery.value));
 const hasQuery = computed(() => normFind.value.length > 0);
@@ -187,7 +188,7 @@ function openFind(selectExisting = true, initialChar?: string) {
     findQuery.value = findQuery.value + initialChar;
   }
   nextTick(() => {
-    const el = findInput.value;
+    const el = findInput.value?.el;
     if (!el) return;
     el.focus({ preventScroll: true });
     if (initialChar !== undefined) {
@@ -1419,13 +1420,11 @@ function rowTitle(r: Row): string | undefined {
     <div v-if="findOpen" class="findbar flex flex-none items-center gap-1 border-b border-bd px-2 py-1.5">
       <div class="findbox flex min-w-0 flex-1 items-center gap-1.5">
         <Icon name="search" :size="12" :class="hasQuery ? 'text-ac' : 'dim'" />
-        <input
+        <TextInput
           ref="findInput"
           v-model="findQuery"
           class="find-input min-w-0 flex-1"
           placeholder="Find tables…"
-          spellcheck="false"
-          autocomplete="off"
           aria-label="Find tables in sidebar"
           @keydown="onFindKeydown"
         />
@@ -1695,7 +1694,7 @@ function rowTitle(r: Row): string | undefined {
     </Modal>
     <Modal v-if="projDlg" :title="projDlg.mode === 'new' ? 'New project' : 'Rename project'" :width="360" @close="projDlg = null">
       <form class="flex flex-col gap-1.5" @submit.prevent="submitProj">
-        <input v-model="projDlg.name" class="input !h-6" placeholder="Project name" data-autofocus @input="projDlg.error = ''" />
+        <TextInput v-model="projDlg.name" class="input !h-6" placeholder="Project name" data-autofocus @input="projDlg.error = ''" />
         <div v-if="projDlg.error" class="text-danger">{{ projDlg.error }}</div>
       </form>
       <template #footer>

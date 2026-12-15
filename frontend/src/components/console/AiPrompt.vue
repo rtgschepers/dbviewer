@@ -14,6 +14,7 @@ import { kbd } from "@/lib/kbd";
 import { isMod } from "@/lib/keys";
 import { useUiStore } from "@/stores/ui";
 import Icon from "@/components/common/Icon.vue";
+import TextInput from "@/components/common/TextInput.vue";
 import { acceptInline, getInline, previewInline } from "./aiInline";
 
 export type AiMode = "change" | "new";
@@ -51,7 +52,7 @@ const emit = defineEmits<{
 }>();
 const ui = useUiStore();
 
-const input = ref<HTMLInputElement | null>(null);
+const input = ref<InstanceType<typeof TextInput> | null>(null);
 const text = ref("");
 const phase = ref<"idle" | "running" | "done" | "error">("idle");
 const thinking = ref(false);
@@ -249,8 +250,8 @@ defineExpose({ focus, cancel, busy: () => phase.value === "running" });
     <div class="row">
       <span class="spark" :class="{ spin: phase === 'running' }"><Icon name="sparkle" :size="13" /></span>
       <span v-if="task" class="tag" :title="taskTitle">{{ task.label }}</span>
-      <input
-        ref="input" v-model="text" class="pin" :placeholder="placeholder" spellcheck="false" autocomplete="off"
+      <TextInput
+        ref="input" v-model="text" class="pin" :placeholder="placeholder"
         :aria-label="placeholder" @keydown="onKey"
       />
       <div v-if="changeLabel" class="seg" role="radiogroup" aria-label="What to write">

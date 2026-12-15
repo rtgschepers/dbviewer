@@ -6,6 +6,7 @@ import { computed, ref } from "vue";
 import { useUiStore } from "@/stores/ui";
 import { kbd } from "@/lib/kbd";
 import Modal from "./Modal.vue";
+import TextInput from "./TextInput.vue";
 
 const ui = useUiStore();
 const q = ref("");
@@ -106,7 +107,7 @@ const groups = computed(() => {
 
 <template>
   <Modal title="Keyboard shortcuts" :width="720" @close="ui.closeModal()">
-    <input v-model="q" data-autofocus class="input mb-3 w-full" placeholder="Filter shortcuts…" spellcheck="false" />
+    <TextInput v-model="q" data-autofocus class="input mb-3 w-full" placeholder="Filter shortcuts…" />
     <div class="cols">
       <section v-for="g in groups" :key="g.title" class="grp">
         <h3>{{ g.title }}</h3>

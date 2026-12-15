@@ -36,6 +36,7 @@ import type { GridRow, MenuItem } from "@/lib/gridTypes";
 import SqlEditor, { type SchemaTable } from "./SqlEditor.vue";
 import AiPrompt, { type AiMode, type AiTarget, type AiTask } from "./AiPrompt.vue";
 import AiAnswer, { type AiAnswerRequest } from "./AiAnswer.vue";
+import TextInput from "@/components/common/TextInput.vue";
 import { discardInline, endInline, getInline, retargetInline, startInline } from "./aiInline";
 import { aiError, aiLabel, aiInlineReady, aiNameReady, aiOffMessage, aiReady, completeSql, inlineModel, sqlTask, textTask, warmInline, type AiJob } from "@/lib/ai";
 import type { GhostOptions } from "./aiGhost";
@@ -354,7 +355,7 @@ const histSearch = ref("");
 const saved = ref<SavedQuery[]>([]);
 const saveName = ref("");
 const saving = ref(false);
-const saveInput = ref<HTMLInputElement | null>(null);
+const saveInput = ref<InstanceType<typeof TextInput> | null>(null);
 
 async function loadHistory() {
   try {
@@ -417,7 +418,7 @@ async function suggestName(sql: string) {
     if (nameJob !== my || !saving.value || saveName.value) return;
     saveName.value = res.text;
     await nextTick();
-    if (document.activeElement === saveInput.value) saveInput.value?.select();
+    if (document.activeElement === saveInput.value?.el) saveInput.value?.select();
   } catch {
     /* no suggestion */
   } finally {
@@ -1046,7 +1047,7 @@ function onWinKey(e: KeyboardEvent) {
             <span>History</span><span class="flex-1"></span>
             <button class="btn ghost" title="Clear history" @click="clearHistory"><Icon name="trash" /></button>
           </div>
-          <div class="p-2"><input v-model="histSearch" class="input" style="width: 100%" placeholder="Search history" /></div>
+          <div class="p-2"><TextInput v-model="histSearch" class="input" style="width: 100%" placeholder="Search history" /></div>
           <div class="side-list">
             <div v-for="h in history" :key="h.id" class="hi" :class="{ bad: !!h.error }" :title="h.sql" @click="loadSql(h.sql)">
               <div class="mono truncate">{{ oneLine(h.sql) }}</div>
@@ -1060,7 +1061,7 @@ function onWinKey(e: KeyboardEvent) {
         <template v-else>
           <div class="side-h"><span>Saved queries</span></div>
           <form v-if="saving" class="p-2 flex gap-1" @submit.prevent="confirmSave">
-            <input
+            <TextInput
               ref="saveInput" v-model="saveName" class="input" style="flex: 1" :placeholder="suggesting ? 'Name (suggesting…)' : 'Name'"
               @keydown.esc.stop="saving = false"
             />

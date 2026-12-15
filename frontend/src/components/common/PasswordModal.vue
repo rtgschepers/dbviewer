@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import { useProjectsStore } from "@/stores/projects";
 import { useUiStore } from "@/stores/ui";
 import Modal from "./Modal.vue";
+import TextInput from "./TextInput.vue";
 
 const ui = useUiStore();
 const projects = useProjectsStore();
@@ -19,7 +20,7 @@ const pw = ref("");
         <span v-if="conn?.user"> ({{ conn.user }})</span>.
         {{ conn?.passwordMode === "save" ? "It will be saved for next time." : "It is not stored." }}
       </div>
-      <input v-model="pw" type="password" class="input !h-6" data-autofocus autocomplete="off" />
+      <TextInput v-model="pw" type="password" class="input !h-6" data-autofocus />
     </form>
     <template #footer>
       <button class="btn" @click="ui.resolvePassword(null)">Cancel</button>

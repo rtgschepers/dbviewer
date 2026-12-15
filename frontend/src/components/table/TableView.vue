@@ -31,6 +31,7 @@ import RecordPanel from "./RecordPanel.vue";
 import NavMenu from "./NavMenu.vue";
 import { incomingForRow, loadLinks, navEntries, navigableColumns, type Links, type NavEntry } from "@/lib/fkNav";
 import SqlClauseInput from "./SqlClauseInput.vue";
+import TextInput from "@/components/common/TextInput.vue";
 import { aiError, aiLabel, aiOffMessage, aiReady, filterTask, fmtDuration, type AiJob } from "@/lib/ai";
 import type { AIFilterResult } from "@/api";
 
@@ -75,7 +76,7 @@ const counting = ref(false);
 const findOpen = ref(false);
 const findText = ref("");
 const findCount = ref(0);
-const findInput = ref<HTMLInputElement | null>(null);
+const findInput = ref<InstanceType<typeof TextInput> | null>(null);
 const recordOpen = ref(false);
 const sel = ref<SelectionInfo>({ active: null, rowCount: 0, colCount: 0, cellCount: 0 });
 const initialWidths = ref<Record<string, number>>({});
@@ -326,7 +327,7 @@ watch(() => projects.statuses[connId.value]?.connected, (c, prev) => {
 
 // ---- AI filter (plain language -> WHERE / ORDER BY) ---------------------------------------
 const whereInput = ref<InstanceType<typeof SqlClauseInput> | null>(null);
-const aiFilterInput = ref<HTMLInputElement | null>(null);
+const aiFilterInput = ref<InstanceType<typeof TextInput> | null>(null);
 const aiAvailable = computed(() => aiReady());
 const aiFilter = ref<{ open: boolean; text: string; busy: boolean; error: string; settings: boolean }>({ open: false, text: "", busy: false, error: "", settings: false });
 /** an AI suggestion is in the inputs (not applied yet): Esc in WHERE restores these */
@@ -1120,8 +1121,8 @@ function onAltClick(row: number, col: number) {
       <template v-if="aiFilter.open">
         <div class="aif" :class="{ busy: aiFilter.busy }">
           <span class="spark"><Icon name="sparkle" :size="12" /></span>
-          <input
-            ref="aiFilterInput" v-model="aiFilter.text" class="aif-in" spellcheck="false" autocomplete="off"
+          <TextInput
+            ref="aiFilterInput" v-model="aiFilter.text" class="aif-in"
             :placeholder="`Describe the rows of ${table}, e.g. orders last week over 100 euro, not cancelled`"
             aria-label="Describe the rows to show" :readonly="aiFilter.busy" @keydown="onAiFilterKey"
           />
@@ -1168,7 +1169,7 @@ function onAltClick(row: number, col: number) {
     <!-- find bar -->
     <div v-if="findOpen" class="tb find">
       <Icon name="search" class="dim" />
-      <input ref="findInput" v-model="findText" class="input mono" placeholder="Find in loaded rows" spellcheck="false" style="width: 220px" @keydown="onFindKey" />
+      <TextInput ref="findInput" v-model="findText" class="input mono" placeholder="Find in loaded rows" style="width: 220px" @keydown="onFindKey" />
       <span class="dim mono">{{ findText ? `${findCount} match${findCount === 1 ? "" : "es"}` : "" }}</span>
       <button class="btn ghost" :disabled="!findCount" :title="kbd('Previous (⇧↵)')" @click="grid?.gotoMatch(-1)"><Icon name="chevD" style="transform: rotate(180deg)" /></button>
       <button class="btn ghost" :disabled="!findCount" title="Next (↵)" @click="grid?.gotoMatch(1)"><Icon name="chevD" /></button>

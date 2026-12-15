@@ -14,6 +14,7 @@ import { useUiStore } from "@/stores/ui";
 import type { Tab } from "@/types";
 import Icon from "@/components/common/Icon.vue";
 import ContextMenu, { type MenuItem } from "@/components/common/ContextMenu.vue";
+import TextInput from "@/components/common/TextInput.vue";
 
 const projects = useProjectsStore();
 const tabs = useTabsStore();
@@ -201,7 +202,7 @@ const listOpen = ref(false);
 const listPos = ref({ x: 0, y: 0 });
 const listQuery = ref("");
 const listIdx = ref(0);
-const listInput = ref<HTMLInputElement | null>(null);
+const listInput = ref<InstanceType<typeof TextInput> | null>(null);
 const listEl = ref<HTMLElement | null>(null);
 const listItems = computed(() => {
   const q = listQuery.value.trim().toLowerCase();
@@ -316,8 +317,8 @@ async function runMenu(id: string) {
         >
           <span class="conn-dot" />
           <Icon :name="icon[t.kind]" class="dim" />
-          <input
-            v-if="renaming === t.id" v-model="renameText" class="rename" spellcheck="false" aria-label="Tab name"
+          <TextInput
+            v-if="renaming === t.id" v-model="renameText" class="rename" aria-label="Tab name"
             @keydown="onRenameKey" @blur="endRename(true)" @click.stop @dblclick.stop @mousedown.stop
           />
           <span v-else class="title truncate" :class="{ mono: t.kind !== 'console', preview: t.preview }">{{ t.title }}</span>
@@ -339,7 +340,7 @@ async function runMenu(id: string) {
     <Teleport to="body">
       <div v-if="listOpen" class="fixed inset-0" :style="{ zIndex: 'var(--z-menu)' }" @mousedown.self="closeList()">
         <div class="tablist no-drag" :style="{ left: listPos.x + 'px', top: listPos.y + 'px' }" role="listbox">
-          <input ref="listInput" v-model="listQuery" class="input !h-6 w-full" placeholder="Filter tabs…" spellcheck="false" @keydown="onListKey" />
+          <TextInput ref="listInput" v-model="listQuery" class="input !h-6 w-full" placeholder="Filter tabs…" @keydown="onListKey" />
           <div ref="listEl" class="max-h-[320px] overflow-auto pt-1">
             <div
               v-for="(t, i) in listItems"

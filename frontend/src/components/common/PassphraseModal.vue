@@ -4,6 +4,7 @@ import { ref } from "vue";
 import { apiError, connectionApi } from "@/api";
 import { useUiStore } from "@/stores/ui";
 import Modal from "./Modal.vue";
+import TextInput from "./TextInput.vue";
 
 const props = defineProps<{ keyPath: string; keyType?: string; fingerprint?: string }>();
 const ui = useUiStore();
@@ -35,7 +36,7 @@ async function submit() {
         <div class="selectable break-all">{{ keyPath }}</div>
         <div v-if="keyType || fingerprint" class="dim selectable break-all">{{ [keyType, fingerprint].filter(Boolean).join(" ") }}</div>
       </div>
-      <input v-model="pass" type="password" class="input" placeholder="Passphrase" autocomplete="off" data-autofocus />
+      <TextInput v-model="pass" type="password" class="input" placeholder="Passphrase" data-autofocus />
       <label class="flex items-center gap-2 text-[12px]">
         <input v-model="remember" type="checkbox" style="accent-color: var(--ac)" /> Remember passphrase
         <span class="dim text-[11px]">stored locally in the app's data folder</span>

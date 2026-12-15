@@ -7,6 +7,7 @@ import {
 } from "@/api";
 import Modal from "@/components/common/Modal.vue";
 import Icon from "@/components/common/Icon.vue";
+import TextInput from "@/components/common/TextInput.vue";
 import { useProjectsStore } from "@/stores/projects";
 import { useTabsStore } from "@/stores/tabs";
 import { useUiStore } from "@/stores/ui";
@@ -134,7 +135,7 @@ const totalRows = computed(() => (results.value ?? []).reduce((n, r) => n + r.re
       <select v-if="projects.projectConnections.length > 1" v-model="connId" class="input" style="height: 24px; max-width: 180px" @change="loadTables">
         <option v-for="c in projects.projectConnections" :key="c.id" :value="c.id">{{ c.name }}</option>
       </select>
-      <input v-model="term" data-autofocus class="input mono" style="flex: 1; min-width: 200px; height: 24px" placeholder="Value to search for" spellcheck="false" />
+      <TextInput v-model="term" data-autofocus class="input mono" style="flex: 1; min-width: 200px; height: 24px" placeholder="Value to search for" />
       <select v-model="mode" class="input" style="height: 24px">
         <option value="contains">contains</option><option value="exact">exact</option><option value="starts_with">starts with</option>
       </select>
@@ -145,11 +146,11 @@ const totalRows = computed(() => (results.value ?? []).reduce((n, r) => n + r.re
     <div class="flex items-center gap-2 text-[11px]">
       <button class="btn ghost" type="button" @click="showTables = !showTables"><Icon :name="showTables ? 'chevD' : 'chevR'" :size="10" /> Tables: {{ scopeText }}</button>
       <span class="dim">limit per table</span>
-      <input v-model.number="limit" type="number" min="1" max="1000" class="input" style="width: 64px; height: 20px" />
+      <TextInput v-model.number="limit" type="number" min="1" max="1000" class="input" style="width: 64px; height: 20px" />
     </div>
     <div v-if="showTables" class="tbls">
       <div class="flex gap-2 p-1.5">
-        <input v-model="tableFilter" class="input" style="flex: 1; height: 22px" placeholder="Filter tables" />
+        <TextInput v-model="tableFilter" class="input" style="flex: 1; height: 22px" placeholder="Filter tables" />
         <button class="btn ghost" type="button" @click="picked = new Set(visibleTables.map((t) => t.name))">All shown</button>
         <button class="btn ghost" type="button" @click="picked = new Set()">None</button>
       </div>

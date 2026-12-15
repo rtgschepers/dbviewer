@@ -24,6 +24,7 @@ import CellPopover from "./CellPopover.vue";
 import { rowHeight as rowH, settings } from "@/lib/settings";
 import ContextMenu from "@/components/common/ContextMenu.vue";
 import Icon from "@/components/common/Icon.vue";
+import TextInput from "@/components/common/TextInput.vue";
 
 const HEADER_H = 26;
 
@@ -687,7 +688,7 @@ interface EditState {
 }
 type Move = "down" | "right" | "left" | "none" | "edit-right" | "edit-left" | "none-keep";
 const editing = ref<EditState | null>(null);
-const inlineInput = ref<HTMLInputElement | null>(null);
+const inlineInput = ref<InstanceType<typeof TextInput> | null>(null);
 let escaping = false;
 let popoverOpenedAt = 0;
 
@@ -747,7 +748,7 @@ async function startEdit(r: number, c: number, typed?: string) {
   await nextTick();
   inlineInput.value?.focus();
   if (typed === undefined) inlineInput.value?.select();
-  else inlineInput.value?.setSelectionRange(text.length, text.length);
+  else inlineInput.value?.el?.setSelectionRange(text.length, text.length);
 }
 
 async function openPopover(r: number, c: number, canEdit: boolean, multi?: number) {
@@ -1421,13 +1422,12 @@ const filteredSet = computed(() => new Set(props.filteredCols));
           </template>
         </div>
 
-        <input
+        <TextInput
           v-if="editing && !editing.popover && editStyle"
           ref="inlineInput"
           class="dg-edit mono selectable"
           :style="editStyle"
           :value="editing.text"
-          spellcheck="false"
           @keydown="onInlineKey"
           @input="onInlineInput"
           @blur="onInlineBlur"

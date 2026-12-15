@@ -14,6 +14,7 @@ import { useUiStore } from "@/stores/ui";
 import type { ModalName, Tab } from "@/types";
 import Icon from "@/components/common/Icon.vue";
 import SqlEditor from "@/components/console/SqlEditor.vue";
+import TextInput from "@/components/common/TextInput.vue";
 import { copyText } from "@/lib/clipboard";
 import { isMod } from "@/lib/keys";
 import { fmtNum } from "@/lib/format";
@@ -103,8 +104,8 @@ function toggleDrop(name: string) {
     renames.delete(name);
   }
 }
-let renameEl: HTMLInputElement | null = null;
-const setRenameEl = (el: unknown) => (renameEl = el as HTMLInputElement | null);
+let renameEl: InstanceType<typeof TextInput> | null = null;
+const setRenameEl = (el: unknown) => (renameEl = el as InstanceType<typeof TextInput> | null);
 async function startRename(name: string) {
   if (!guard() || dropCols.has(name)) return;
   renaming.value = name;
@@ -290,7 +291,7 @@ const colCount = computed(() => columns.value.length);
               <td class="n dim">{{ c.ordinal }}</td>
               <td class="mono">
                 <Icon v-if="c.pk" name="key" :size="11" class="pk" /><Icon v-else-if="c.fk" name="link" :size="11" class="fk" />
-                <input
+                <TextInput
                   v-if="renaming === c.name" :ref="setRenameEl" v-model="renameText" class="input mono inl"
                   @keydown.enter.prevent="commitRename" @keydown.esc.stop.prevent="renaming = null" @blur="commitRename"
                 />
@@ -310,10 +311,10 @@ const colCount = computed(() => columns.value.length);
             </tr>
             <tr v-for="a in adds" :key="a.id" class="new">
               <td class="n"><span class="plus">+</span></td>
-              <td><input v-model="a.name" class="input mono inl" placeholder="column_name" spellcheck="false" /></td>
-              <td><input v-model="a.type" class="input mono inl" placeholder="type" spellcheck="false" /></td>
+              <td><TextInput v-model="a.name" class="input mono inl" placeholder="column_name" /></td>
+              <td><TextInput v-model="a.type" class="input mono inl" placeholder="type" /></td>
               <td><label class="flex items-center gap-1"><input v-model="a.nullable" type="checkbox" /> {{ a.nullable ? "YES" : "NO" }}</label></td>
-              <td><input v-model="a.def" class="input mono inl" placeholder="SQL default expr" spellcheck="false" /></td>
+              <td><TextInput v-model="a.def" class="input mono inl" placeholder="SQL default expr" /></td>
               <td></td><td></td>
               <td class="act"><button class="btn ghost" title="Remove" @click="adds = adds.filter((x) => x.id !== a.id)"><Icon name="x" :size="12" /></button></td>
             </tr>

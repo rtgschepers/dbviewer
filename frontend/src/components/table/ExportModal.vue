@@ -7,6 +7,7 @@
 import { onBeforeUnmount, ref } from "vue";
 import { apiError, dataApi, type PageRequest } from "@/api";
 import Modal from "@/components/common/Modal.vue";
+import TextInput from "@/components/common/TextInput.vue";
 import { useUiStore } from "@/stores/ui";
 import { copyText, downloadText } from "@/lib/clipboard";
 import { FORMAT_FILE } from "@/lib/copyFormats";
@@ -109,7 +110,7 @@ async function clientExport(copy: boolean) {
       <label class="flex items-center gap-2"><input v-model="header" type="checkbox" /> Include column names</label>
     </div>
     <div v-if="scope === 'all'" class="fr"><span class="dim">File path</span>
-      <input v-model="path" class="input mono" :placeholder="needsPath ? '/path/to/export.csv' : 'Empty = choose in the save dialog'" spellcheck="false" />
+      <TextInput v-model="path" class="input mono" :placeholder="needsPath ? '/path/to/export.csv' : 'Empty = choose in the save dialog'" />
     </div>
     <div v-if="needsPath" class="dim">The native save dialog is not available in the browser. Enter a path above, or export the current page instead.</div>
     <div v-if="error" class="err selectable">{{ error }}</div>

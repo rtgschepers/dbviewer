@@ -10,6 +10,7 @@ import { useProjectsStore } from "@/stores/projects";
 import { useTabsStore } from "@/stores/tabs";
 import { useUiStore } from "@/stores/ui";
 import Icon from "@/components/common/Icon.vue";
+import TextInput from "@/components/common/TextInput.vue";
 import { fuzzy, highlightSegments, matchTable, normQuery } from "@/components/common/fuzzy";
 import { cache, isViewKind, loadIndex } from "@/components/sidebar/schemaCache";
 import { recent } from "@/lib/recent";
@@ -45,7 +46,7 @@ const accent = computed(() => {
 });
 const q = ref("");
 const idx = ref(0);
-const input = ref<HTMLInputElement | null>(null);
+const input = ref<InstanceType<typeof TextInput> | null>(null);
 const listEl = ref<HTMLElement | null>(null);
 const saved = ref<SavedQuery[]>([]);
 const remote = ref<SearchHit[] | null>(null); // SearchObjects results (null = use local)
@@ -330,14 +331,12 @@ const kindLabel = { command: "", conn: "connection", table: "", view: "view", co
   <Teleport to="body">
     <div class="fixed inset-0 flex items-start justify-center pt-[9vh]" :style="{ zIndex: 'var(--z-palette)', background: 'var(--scrim)', backdropFilter: 'blur(2px)' }" :data-accent="accent" @mousedown.self="close">
       <div class="no-drag w-[600px] max-w-[94vw] overflow-hidden rounded-[14px] border border-bd2 bg-pop" :style="{ boxShadow: '0 20px 60px var(--shadow)' }" role="dialog">
-        <input
+        <TextInput
           ref="input"
           v-model="q"
           class="h-9 w-full border-0 border-b border-bd bg-transparent px-3.5 text-[14px] outline-none"
           style="user-select: text"
           placeholder="Jump to table, column, connection, saved query…  (> for commands)"
-          spellcheck="false"
-          autocomplete="off"
           @keydown="onKey"
         />
         <div ref="listEl" class="max-h-[340px] overflow-auto py-1">

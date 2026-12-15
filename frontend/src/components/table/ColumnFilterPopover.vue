@@ -3,6 +3,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import type { ColumnFilter, FilterOp } from "@/api";
 import { currentAccent } from "@/lib/accent";
+import TextInput from "@/components/common/TextInput.vue";
+import TextArea from "@/components/common/TextArea.vue";
 
 const props = defineProps<{ column: string; type: string; rect: DOMRect; existing?: ColumnFilter }>();
 const emit = defineEmits<{ apply: [f: ColumnFilter]; clear: []; close: [] }>();
@@ -33,7 +35,7 @@ const v1 = ref(props.existing?.values?.[0] ?? "");
 const v2 = ref(props.existing?.values?.[1] ?? "");
 const root = ref<HTMLElement | null>(null);
 const accent = currentAccent();
-const input = ref<HTMLInputElement | HTMLTextAreaElement | null>(null);
+const input = ref<InstanceType<typeof TextInput> | InstanceType<typeof TextArea> | null>(null);
 const pos = ref({ x: props.rect.left, y: props.rect.bottom + 4 });
 
 const needsNone = computed(() => op.value === "is_null" || op.value === "not_null");
@@ -81,12 +83,12 @@ function onKey(e: KeyboardEvent) {
       <select v-model="op" class="input fp-sel">
         <option v-for="o in OPS" :key="o.op" :value="o.op">{{ o.label }}</option>
       </select>
-      <input v-if="!needsNone && !isList && !isBetween" ref="input" v-model="value" class="input mono" placeholder="Value" spellcheck="false" />
+      <TextInput v-if="!needsNone && !isList && !isBetween" ref="input" v-model="value" class="input mono" placeholder="Value" />
       <template v-if="isBetween">
-        <input ref="input" v-model="v1" class="input mono" placeholder="From" spellcheck="false" />
-        <input v-model="v2" class="input mono" placeholder="To" spellcheck="false" />
+        <TextInput ref="input" v-model="v1" class="input mono" placeholder="From" />
+        <TextInput v-model="v2" class="input mono" placeholder="To" />
       </template>
-      <textarea v-if="isList" ref="input" v-model="list" class="input mono fp-ta" placeholder="One value per line (or comma separated)" spellcheck="false"></textarea>
+      <TextArea v-if="isList" ref="input" v-model="list" class="input mono fp-ta" placeholder="One value per line (or comma separated)" />
       <div class="fp-f">
         <button v-if="existing" class="btn ghost" @click="emit('clear')">Remove</button>
         <span class="flex-1"></span>

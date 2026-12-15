@@ -348,6 +348,14 @@ func (r *Runner) Run(ctx context.Context, p *conn.Pool, req model.QueryRequest, 
 			discard(s.conn)
 			s.conn = nil
 		}
+		if !p.ReadOnly() && req.SessionID != "" { // a throw-away session is discarded on release
+			open, err := inTransaction(driverName, s.conn, res.Error != "" || res.Truncated)
+			if err != nil {
+				discard(s.conn)
+				s.conn = nil
+			}
+			res.InTransaction = open
+		}
 		res.QueryID, res.Index = qid, i
 		if hist != nil {
 			n := res.RowsAffected

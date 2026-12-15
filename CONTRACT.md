@@ -251,8 +251,8 @@ primary key. A bad `where` rejects with `db_error` (show it under the WHERE inpu
 
 | Method | Returns | Notes / status |
 |---|---|---|
-| `RunQuery(req: QueryRequest {connId, queryId, sql, schema, maxRows, sessionId})` | `QueryResult[]` | ✅ one result per executed statement, stops at the first failing one (its `error` is set; the call still resolves). `queryId` = `newId()`; `maxRows` default 1000 (`hasMore`/`truncated` when cut). Every statement is added to history. **Pass `sessionId` = console tab id**: runs with the same id share one DB session, so `USE`, `SET`, temp tables and `BEGIN … COMMIT/ROLLBACK` carry over between runs; runs of one session are serialized. Without a sessionId each run gets a throw-away session (an open transaction is rolled back). Idle sessions are closed after 30 min |
-| `CancelQuery(queryId)` | `boolean` | ✅ false if not running. The running statement's result gets `error: "canceled: ..."`. MySQL uses `KILL QUERY` and Postgres a cancel request, so the session (and an open transaction) survives |
+| `RunQuery(req: QueryRequest {connId, queryId, sql, schema, maxRows, sessionId})` | `QueryResult[]` | ✅ one result per executed statement, stops at the first failing one (its `error` is set; the call still resolves). `queryId` = `newId()`; `maxRows` default 1000 (`hasMore`/`truncated` when cut). Every statement is added to history. **Pass `sessionId` = console tab id**: runs with the same id share one DB session, so `USE`, `SET`, temp tables and `BEGIN … COMMIT/ROLLBACK` carry over between runs; runs of one session are serialized. Without a sessionId each run gets a throw-away session (an open transaction is rolled back). Idle sessions are closed after 30 min. Each result's `inTransaction` says whether the session is inside a transaction after that statement (show it from the last result); it is always false without a sessionId and on read-only connections |
+| `CancelQuery(queryId)` | `boolean` | ✅ false if not running. The running statement's result gets `error: "canceled: ..."`. MySQL uses `KILL QUERY` and Postgres a cancel request, so the session (and an open transaction) survives. The `RunQuery` call then resolves with its results; cancel its promise only when this returns false, since that drops a MySQL session |
 | `CloseSession(sessionId)` | `void` | ✅ call when a console tab closes; an open transaction is rolled back |
 | `SplitStatements(driver, sql)` | `StatementRange[] {start, end, sql, kind, writes, table, noWhere, targetSchema, targetTable}` | ✅ JS string offsets; handles quotes, comments, `$$` (pg), backticks (mysql). Use for "run statement at cursor". Classification (sqltok.Inspect): `kind` main keyword (lowercase; WITH → the statement after the CTEs), `writes` changes data or schema, `table` first referenced table (console tab names), `noWhere` UPDATE/DELETE without WHERE, `targetSchema`/`targetTable` its single plain table (row count in the confirmation) |
 | `History(connId, search, limit)` | `QueryHistory[] {id, connId, sql, ranAt, durationMs, rowCount, error}` | ✅ newest first; `""` connId = all |
@@ -264,7 +264,15 @@ EXPLAIN: run `"EXPLAIN " + statement` through `RunQuery`.
 
 `QueryResult`: `{queryId, index, statement, columns: ResultColumn[], rows: CellValue[][],
 hasResultSet, rowsAffected (-1 n/a), total (-1 unknown), offset, hasMore, truncated,
-durationMs, error, source?: {connId, schema, table}}`.
+durationMs, error, inTransaction, source?: {connId, schema, table}}`.
+
+- `inTransaction` (RunQuery only): the console session is inside a transaction after
+  this statement. Read from the driver, not guessed from the SQL: Postgres `TxStatus`
+  (a failed transaction counts as open, it still needs ROLLBACK), MySQL/MariaDB the
+  server's `SERVER_STATUS_IN_TRANS` flag (pinged once after a failed statement, since
+  error packets carry no status), SQLite `sqlite3_get_autocommit`. False once the
+  session's connection was dropped (disconnect, database switch, reconnect, bad
+  connection, a MySQL cancel whose `KILL QUERY` failed, `CloseSession`, 30 idle minutes), which rolls back.
 
 - `ResultColumn`: `{name, type, kind, nullable, pk, fk?: {schema, table, column}}`.
   For `FetchPage` these come from table metadata (full types like `decimal(20,4)`,

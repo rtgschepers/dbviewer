@@ -394,6 +394,9 @@ type QueryResult struct {
 	Truncated      bool   `json:"truncated"` // result was cut at maxRows (console) or cells truncated
 	DurationMs     int64  `json:"durationMs"`
 	Error          string `json:"error"` // per-statement error (RunQuery); "" on success
+	// RunQuery: the console session is inside a transaction after this statement
+	// (a failed Postgres transaction counts as open). Always false elsewhere.
+	InTransaction bool `json:"inTransaction"`
 	// Set when the result maps 1:1 to a single table with a PK (FetchPage always;
 	// RunQuery when detectable), so the grid can allow editing.
 	Source *TableRef `json:"source,omitempty"`

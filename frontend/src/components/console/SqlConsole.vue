@@ -91,6 +91,21 @@ let preparing = false;
 let elapsedTimer: number | undefined;
 const elapsedMs = ref(0);
 let inflight: { cancel: () => void } | null = null;
+/** the tab's backend session is inside a transaction (from the last RunQuery response) */
+const txOpen = ref(false);
+let txIdleTimer: number | undefined;
+// the backend closes a session after 30 idle minutes, which rolls the transaction back
+const SESSION_IDLE_MS = 30 * 60 * 1000;
+function setTxOpen(open: boolean) {
+  txOpen.value = open;
+  clearTimeout(txIdleTimer);
+  if (open) txIdleTimer = window.setTimeout(() => (txOpen.value = false), SESSION_IDLE_MS);
+}
+// a reconnect, database switch or disconnect closes the tab's session; "connecting" alone does not
+watch(() => projects.statuses[connId.value], (s) => {
+  if (!s?.connecting) setTxOpen(false);
+});
+watch(connId, () => setTxOpen(false));
 
 const activeResult = computed(() => results.value.find((r) => r.id === activeRes.value) ?? null);
 
@@ -243,6 +258,7 @@ async function prepareAndRun(sql: string, offset: number) {
   inflight = p;
   try {
     const rs = await p;
+    setTxOpen(rs[rs.length - 1]?.inTransaction ?? false);
     lastMs.value = Math.round(performance.now() - t0);
     setResults(rs, offset, undefined, stmts);
     // name the console once after the first successful query (kept when the user renamed the tab)
@@ -307,12 +323,15 @@ function setResults(rs: QueryResult[], offset: number, note?: string, stmts: Sta
 async function cancel() {
   if (!running.value) return;
   userCanceled = true;
-  inflight?.cancel();
+  const p = inflight;
+  let stopped = false;
   try {
-    await queryApi.CancelQuery(runningId);
+    stopped = await queryApi.CancelQuery(runningId);
   } catch {
     /* ignore */
   }
+  // the run then returns its own results with the transaction state; canceling the call too would drop a MySQL session
+  if (!stopped) p?.cancel();
 }
 
 /** EXPLAIN with its options (the explained statement follows) */
@@ -878,6 +897,7 @@ onBeforeUnmount(() => {
   // flush the pending (debounced) save so the last keystrokes are kept in the tab state
   clearTimeout(saveTimer);
   clearInterval(elapsedTimer);
+  clearTimeout(txIdleTimer);
   if (sqlText.value !== props.tab.sql) tabs.update(props.tab.id, { sql: sqlText.value });
   inflight?.cancel();
   queryApi.CloseSession(props.tab.id).catch(() => undefined);
@@ -957,6 +977,10 @@ function onWinKey(e: KeyboardEvent) {
         · {{ Math.round(activeResult.result.durationMs) }} ms
       </span>
       <span class="dim mono">{{ conn?.name }}</span>
+      <span
+        v-if="txOpen && !readOnly" class="pill tx"
+        title="Uncommitted transaction. Run COMMIT or ROLLBACK; closing the tab rolls it back."
+      >TRANSACTION OPEN</span>
       <span v-if="readOnly" class="pill ro" title="This connection is read-only: writes are blocked."><Icon name="lock" :size="10" /> READ-ONLY</span>
     </div>
 
@@ -1094,6 +1118,10 @@ function onWinKey(e: KeyboardEvent) {
 .btn.fix { height: 20px; padding: 0 8px; font-size: 11px; }
 .btn.fix kbd { font-size: 9px; }
 .pill.ro { display: inline-flex; align-items: center; gap: 4px; }
+.pill.tx {
+  background: color-mix(in srgb, var(--warn) 12%, transparent); color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+}
 .split { height: 5px; flex: none; cursor: row-resize; border-top: 1px solid var(--bd); background: var(--bg2); }
 .split:hover { background: var(--ac); opacity: .5; }
 .runbox { display: flex; align-items: center; gap: 12px; padding: 14px; }

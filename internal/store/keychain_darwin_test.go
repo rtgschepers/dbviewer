@@ -67,3 +67,45 @@ func TestKeychainRoundTrip(t *testing.T) {
 		t.Fatal("deleted item still present")
 	}
 }
+
+// TestKeychainBlobMovesLegacy checks the shared item against the real login keychain, so it only runs with DBVIEWER_KEYCHAIN_TEST=1.
+func TestKeychainBlobMovesLegacy(t *testing.T) {
+	if os.Getenv("DBVIEWER_KEYCHAIN_TEST") != "1" {
+		t.Skip("set DBVIEWER_KEYCHAIN_TEST=1 to test against the real login keychain")
+	}
+	raw := &keychainSecrets{service: keychainService + ".test"}
+	cleanup := func() {
+		keys, _ := raw.Keys()
+		for _, key := range keys {
+			_ = raw.Delete(key)
+		}
+	}
+	cleanup()
+	t.Cleanup(cleanup)
+
+	if err := raw.Set("conn:old:password", "legacy"); err != nil {
+		t.Fatal(err)
+	}
+	s := newBlobSecrets(raw)
+	if err := s.Set("conn:new:password", "fresh"); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := s.Keys()
+	sort.Strings(keys)
+	if err != nil || len(keys) != 2 || keys[0] != "conn:new:password" {
+		t.Fatalf("Keys = %v, %v", keys, err)
+	}
+	if v, ok, err := s.Get("conn:old:password"); err != nil || !ok || v != "legacy" {
+		t.Fatalf("Get legacy = %q %v %v", v, ok, err)
+	}
+	rawKeys, _ := raw.Keys()
+	if len(rawKeys) != 1 || rawKeys[0] != blobAccount {
+		t.Fatalf("raw items after the move: %v", rawKeys)
+	}
+	s2 := newBlobSecrets(raw)
+	for key, want := range map[string]string{"conn:old:password": "legacy", "conn:new:password": "fresh"} {
+		if v, ok, err := s2.Get(key); err != nil || !ok || v != want {
+			t.Fatalf("Get %s = %q %v %v", key, v, ok, err)
+		}
+	}
+}

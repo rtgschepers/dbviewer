@@ -9,9 +9,9 @@ import (
 
 // newSecrets uses the login keychain; only signed production builds keep Keychain access across rebuilds.
 func newSecrets(dir string) Secrets {
-	kc := &keychainSecrets{service: keychainService}
-	if err := migrateFileSecrets(&fileSecrets{path: filepath.Join(dir, "secrets.json")}, kc); err != nil {
+	s := newBlobSecrets(&keychainSecrets{service: keychainService})
+	if err := migrateFileSecrets(&fileSecrets{path: filepath.Join(dir, "secrets.json")}, s); err != nil {
 		log.Printf("dbviewer: secrets migration: %v", err)
 	}
-	return kc
+	return s
 }

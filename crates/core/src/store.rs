@@ -6,7 +6,7 @@ use crate::model::*;
 use crate::secrets::SecretStore;
 use crate::util::{err, internal, invalid, new_id, not_found, now_rfc3339};
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -402,6 +402,14 @@ impl Store {
         if let Ok(raw) = serde_json::to_string(&c) {
             let _ = db.execute("UPDATE connections SET config = ? WHERE id = ?", params![raw, c.id]);
         }
+    }
+
+    /// Connections per project id; projects without any are left out.
+    pub(crate) fn connection_counts(&self) -> Result<HashMap<String, usize>> {
+        let db = self.db.lock().unwrap();
+        let mut st = db.prepare("SELECT project_id, COUNT(*) FROM connections GROUP BY project_id")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize)))?;
+        Ok(rows.collect::<rusqlite::Result<HashMap<_, _>>>()?)
     }
 
     /// Connections of a project ("" = all), without secrets.
@@ -992,6 +1000,24 @@ mod tests {
         assert!(!project_by_id(&s, &p.id).custom_order, "reset clears it");
         let e = s.reset_connection_order("missing").unwrap_err();
         assert_eq!(e.code, ErrorCode::NotFound);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn connection_counts_per_project() {
+        let dir = temp_dir();
+        let s = Store::open(&dir).unwrap();
+        let a = s.save_project(Project { name: "A".into(), ..Default::default() }).unwrap();
+        let b = s.save_project(Project { name: "B".into(), ..Default::default() }).unwrap();
+        for (pid, n) in [(&a.id, "one"), (&a.id, "two"), (&b.id, "three")] {
+            let c = ConnectionConfig { project_id: pid.clone(), name: n.into(), driver: Driver::Sqlite, file_path: format!("{n}.sqlite"), ..Default::default() };
+            s.save_connection(c).unwrap();
+        }
+        let empty = s.save_project(Project { name: "C".into(), ..Default::default() }).unwrap();
+        let counts = s.connection_counts().unwrap();
+        assert_eq!(counts.get(&a.id), Some(&2));
+        assert_eq!(counts.get(&b.id), Some(&1));
+        assert_eq!(counts.get(&empty.id), None, "a project without connections is left out");
         let _ = std::fs::remove_dir_all(dir);
     }
 

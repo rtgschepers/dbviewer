@@ -6,6 +6,7 @@ use crate::assets::Lucide;
 use crate::console_view::ConsoleView;
 use crate::result_view::ResultView;
 use crate::palette::{CommandPalette, PaletteEvent, PaletteItem};
+use crate::project_switcher::{ProjectSwitcher, SwitcherEvent};
 use crate::shell_menu;
 use crate::shell_dialogs::{confirm, ensure_connected, notify_error, prompt_text};
 use crate::shell_widgets::{dot, icon_button, keycap};
@@ -20,7 +21,8 @@ use dbviewer_core::{Project, TableRef};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu};
+use gpui_component::menu::{ContextMenuExt as _, PopupMenu};
+use gpui_component::popover::Popover;
 use gpui_component::{Icon, IconName, TitleBar, WindowExt as _, h_flex, v_flex};
 use serde::{Deserialize, Serialize};
 
@@ -328,6 +330,7 @@ pub struct DbApp {
     sidebar_visible: bool,
     sidebar_width: Pixels,
     palette: Option<(Entity<CommandPalette>, Subscription)>,
+    switcher: Option<(Entity<ProjectSwitcher>, Subscription)>,
     last_bounds: Option<WindowBounds>,
     focus_handle: FocusHandle,
     tab_scroll: ScrollHandle,
@@ -381,6 +384,7 @@ impl DbApp {
             sidebar_visible: !shell.sidebar_hidden,
             sidebar_width: px(width),
             palette: None,
+            switcher: None,
             last_bounds: Some(window.window_bounds()),
             focus_handle: cx.focus_handle(),
             tab_scroll: ScrollHandle::new(),
@@ -1014,10 +1018,47 @@ impl DbApp {
 
     fn dismiss_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette.take().is_some() {
-            match self.active.and_then(|ix| self.tabs.get(ix)) {
-                Some(tab) => tab.view.focus_handle(cx).focus(window, cx),
-                None => self.focus_handle.focus(window, cx),
+            self.focus_main(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn focus_main(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active.and_then(|ix| self.tabs.get(ix)) {
+            Some(tab) => tab.view.focus_handle(cx).focus(window, cx),
+            None => self.focus_handle.focus(window, cx),
+        }
+    }
+
+    // -------------------------------------------------------------- project switcher
+
+    fn open_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.switcher.is_some() {
+            return;
+        }
+        let view = cx.new(|cx| ProjectSwitcher::new(window, cx));
+        let sub = cx.subscribe_in(&view, window, |this, _, ev: &SwitcherEvent, window, cx| {
+            this.close_switcher(cx);
+            // A dialog gives focus back to what had it when it opened, so not to the switcher's input.
+            if matches!(ev, SwitcherEvent::New | SwitcherEvent::Rename | SwitcherEvent::Delete) {
+                this.focus_main(window, cx);
             }
+            match ev {
+                SwitcherEvent::Switch(id) => shell_workspace::ws(cx).update(cx, |ws, cx| ws.switch_project(id, cx)),
+                SwitcherEvent::New => this.new_project(window, cx),
+                SwitcherEvent::Rename => this.rename_project(window, cx),
+                SwitcherEvent::Delete => this.delete_project(window, cx),
+                SwitcherEvent::SortAz => shell_workspace::ws(cx).update(cx, |ws, cx| ws.reset_project_order(cx)),
+                SwitcherEvent::Dismiss => {}
+            }
+        });
+        self.switcher = Some((view, sub));
+        cx.notify();
+    }
+
+    // The popover gives focus back to where it was when it opened.
+    fn close_switcher(&mut self, cx: &mut Context<Self>) {
+        if self.switcher.take().is_some() {
             cx.notify();
         }
     }
@@ -1063,9 +1104,6 @@ impl DbApp {
         let ws = shell_workspace::ws(cx);
         let ws_r = ws.read(cx);
         let project_name = ws_r.project_name();
-        let projects: Vec<Project> = ws_r.projects.clone();
-        let current = ws_r.project_id.clone();
-        let custom_project_order = ws_r.custom_project_order;
         let weak = cx.entity().downgrade();
 
         // Breadcrumb of the active tab.
@@ -1089,39 +1127,23 @@ impl DbApp {
         let crumb_color = self.active.and_then(|ix| self.tabs.get(ix)).and_then(|t| ws_r.conn(&t.spec.conn_id)).and_then(|c| conn_color(c.color));
         let n = crumbs.len();
 
-        let project_button = Button::new("project-switcher")
-            .label(project_name)
-            .ghost()
-            .h(u(28.))
-            .dropdown_caret(true)
-            .dropdown_menu(move |menu: PopupMenu, _, _| {
-                let mut menu = shell_menu::menu(menu);
-                for p in &projects {
-                    let id = p.id.clone();
-                    menu = menu.item(shell_menu::item(p.name.clone()).checked(p.id == current).on_click(move |_, _, cx| {
-                        shell_workspace::ws(cx).update(cx, |ws, cx| ws.switch_project(&id, cx));
-                    }));
-                }
-                let w1 = weak.clone();
-                let w2 = weak.clone();
-                let w3 = weak.clone();
-                menu = menu
-                    .separator()
-                    .item(shell_menu::item("New project…").icon(Icon::new(IconName::Plus)).on_click(move |_, window, cx| {
-                        w1.update(cx, |this, cx| this.new_project(window, cx)).ok();
-                    }))
-                    .item(shell_menu::item("Rename project…").icon(Icon::new(Lucide("pencil"))).on_click(move |_, window, cx| {
-                        w2.update(cx, |this, cx| this.rename_project(window, cx)).ok();
-                    }));
-                if custom_project_order {
-                    menu = menu.item(shell_menu::item("Sort A–Z").icon(Icon::new(Lucide("sort-ascending"))).on_click(|_, _, cx| {
-                        shell_workspace::ws(cx).update(cx, |ws, cx| ws.reset_project_order(cx));
-                    }));
-                }
-                menu.separator()
-                    .item(shell_menu::item("Delete project…").icon(Icon::new(Lucide("trash"))).danger().on_click(move |_, window, cx| {
-                        w3.update(cx, |this, cx| this.delete_project(window, cx)).ok();
-                    }))
+        let switcher = self.switcher.as_ref().map(|(v, _)| v.clone());
+        let project_button = Popover::new("project-switcher")
+            .anchor(Anchor::TopLeft)
+            .trigger(Button::new("project-switcher-button").label(project_name).ghost().h(u(28.)).dropdown_caret(true))
+            .open(switcher.is_some())
+            .when_some(switcher.as_ref(), |el, v| el.track_focus(&v.read(cx).input_focus(cx)))
+            .on_open_change(move |open, window, cx| {
+                let open = *open;
+                weak.update(cx, |this, cx| if open { this.open_switcher(window, cx) } else { this.close_switcher(cx) }).ok();
+            })
+            .p_0()
+            .rounded(px(10.))
+            .bg(c.popover)
+            .border_color(c.border)
+            .content(move |_, _, _| match &switcher {
+                Some(v) => v.clone().into_any_element(),
+                None => div().into_any_element(),
             });
 
         let action_button = |id: &'static str, icon: Icon, tooltip: &'static str, action: Box<dyn Action>| {
@@ -1572,6 +1594,13 @@ impl DbApp {
             }
             "width" => window.resize(size(px(arg.parse().unwrap_or(860.)), px(760.))),
             "closepalette" => self.dismiss_palette(window, cx),
+            "switcher" => {
+                self.open_switcher(window, cx);
+                if let Some((v, _)) = &self.switcher {
+                    let q = arg.to_string();
+                    v.update(cx, |v, cx| v.dbg_query(q, window, cx));
+                }
+            }
             "notify" => notify_error(window, cx, arg.to_string()),
             _ => eprintln!("dbg: unknown {cmd}"),
         }

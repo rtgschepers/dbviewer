@@ -11,6 +11,7 @@ mod data_sql;
 mod data_ui;
 mod grid;
 mod palette;
+mod project_switcher;
 mod result_view;
 mod settings_view;
 mod shell_dialogs;

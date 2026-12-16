@@ -105,7 +105,11 @@ fn missing_text(missing: &[&str]) -> Option<String> {
 
 impl ConnectionForm {
     fn new(existing: Option<ConnectionConfig>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let c = existing.unwrap_or_else(|| ConnectionConfig { host: "127.0.0.1".into(), ..Default::default() });
+        let mut c = existing.unwrap_or_else(|| ConnectionConfig { host: "127.0.0.1".into(), ..Default::default() });
+        // older connections left Host empty and connect to 127.0.0.1; show that so the required check passes
+        if c.driver != Driver::Sqlite && c.socket.is_empty() && c.host.trim().is_empty() {
+            c.host = "127.0.0.1".into();
+        }
         let saved_hint = |has: bool| if has { "•••••••• (saved)" } else { "" };
         let paste = cx.new(|cx| InputState::new(window, cx).placeholder("Paste a connection URL or .env to fill the form"));
         let name = input(window, cx, "my-database", &c.name);

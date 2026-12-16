@@ -1546,7 +1546,7 @@ impl DbApp {
         let tref = |p: &[String]| TableRef { conn_id: p[0].clone(), schema: p.get(1).cloned().unwrap_or_default(), table: p.get(2).cloned().unwrap_or_default() };
         match cmd {
             "expand" => self.sidebar.update(cx, |s, cx| s.reveal_connection(arg, window, cx)),
-            "filter" | "expandtable" | "select" => self.sidebar.update(cx, |s, cx| s.dbg(cmd, arg, window, cx)),
+            "filter" | "expandtable" | "collapsegroup" | "select" => self.sidebar.update(cx, |s, cx| s.dbg(cmd, arg, window, cx)),
             "open" => self.open_table(tref(&p), false, true, window, cx),
             "preview" => self.open_table(tref(&p), true, false, window, cx),
             "structure" => self.open_structure(tref(&p), window, cx),

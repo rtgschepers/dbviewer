@@ -264,6 +264,12 @@ impl Sidebar {
                 let key = Key::Table(conn.into(), schema.into(), table.into());
                 self.set_expanded(&key, true, window, cx);
             }
+            "collapsegroup" => {
+                let p: Vec<&str> = arg.split(':').collect();
+                let [conn, schema, group] = p[..] else { return };
+                let key = Key::Group(conn.into(), schema.into(), group == "views");
+                self.set_expanded(&key, false, window, cx);
+            }
             "select" => {
                 self.move_selection(arg.parse().unwrap_or(1), cx);
                 window.focus(&self.focus_handle, cx);
@@ -578,6 +584,8 @@ impl Sidebar {
                                 }
                                 Some(Load::Ready(list)) => {
                                     let has_views = list.iter().any(|t| t.kind != TableKind::Table);
+                                    // Tables sit one level under their "Tables" / "Views" group row.
+                                    let tdepth = if has_views { base + 1 } else { base };
                                     for views in [false, true] {
                                         let mut group: Vec<Row> = Vec::new();
                                         for t in list.iter().filter(|t| (t.kind != TableKind::Table) == views) {
@@ -596,7 +604,7 @@ impl Sidebar {
                                                             }
                                                             crows.push(Row {
                                                                 key: Key::Column(c.id.clone(), name.to_string(), t.name.clone(), col.name.clone()),
-                                                                depth: base + 1,
+                                                                depth: tdepth + 1,
                                                                 label: col.name.clone().into(),
                                                                 kind: RowKind::Column { pk: col.pk, fk: col.fk.is_some() },
                                                                 expanded: false,
@@ -606,8 +614,8 @@ impl Sidebar {
                                                             });
                                                         }
                                                     }
-                                                    Some(Load::Failed(e)) => crows.push(muted_msg(next_msg(&c.id), base + 1, e.clone(), true)),
-                                                    _ => crows.push(muted_msg(next_msg(&c.id), base + 1, "Loading…".into(), false)),
+                                                    Some(Load::Failed(e)) => crows.push(muted_msg(next_msg(&c.id), tdepth + 1, e.clone(), true)),
+                                                    _ => crows.push(muted_msg(next_msg(&c.id), tdepth + 1, "Loading…".into(), false)),
                                                 }
                                             }
                                             if filtering && m.is_none() && crows.is_empty() {
@@ -616,7 +624,7 @@ impl Sidebar {
                                             matches += 1;
                                             group.push(Row {
                                                 key: tkey,
-                                                depth: base,
+                                                depth: tdepth,
                                                 label: t.name.clone().into(),
                                                 kind: RowKind::Table(t.kind),
                                                 expanded: t_expanded,
@@ -1238,7 +1246,7 @@ impl Sidebar {
         let label_color = match &row.kind {
             RowKind::Conn { connected, .. } if !connected => c.muted,
             RowKind::Msg { error: true } => c.danger,
-            RowKind::Msg { .. } | RowKind::Group | RowKind::Others => c.muted,
+            RowKind::Msg { .. } | RowKind::Others => c.muted,
             RowKind::Header | RowKind::SavedHeader => c.muted,
             _ => c.text,
         };
@@ -1301,7 +1309,7 @@ impl Sidebar {
                         })),
                 );
             }
-            (_, Some(expanded)) if !matches!(row.kind, RowKind::Group | RowKind::SavedHeader) => {
+            (_, Some(expanded)) if !matches!(row.kind, RowKind::SavedHeader) => {
                 el = el.child(chevron(expanded));
             }
             (RowKind::Column { .. }, _) | (RowKind::Saved, _) | (RowKind::Msg { .. }, _) => {
@@ -1323,6 +1331,7 @@ impl Sidebar {
                 }));
             }
             RowKind::Schema => el = el.child(Icon::new(Lucide("database")).size(u(14.)).text_color(c.muted)),
+            RowKind::Group => el = el.child(Icon::new(Lucide(if row.expanded { "folder-open" } else { "folder" })).size(u(14.)).text_color(c.muted)),
             RowKind::Table(kind) => {
                 let icon = match kind {
                     TableKind::Table => Lucide("table"),

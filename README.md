@@ -55,7 +55,7 @@ wails3 task dev          # desktop window with hot reload
 wails3 task package      # production build in bin/
 ```
 
-On macOS, saved passwords go in the Keychain. Run `wails3 task darwin:setup:signing` once before your first build so the Keychain keeps trusting the app after a rebuild. Copied to another Mac, these builds still need the quarantine step above.
+On macOS, `./bundle.sh` builds the app into `target/DB Viewer.app`, and its release build keeps saved passwords in the Keychain. Run `scripts/setup-signing.sh` once before your first bundle so the Keychain keeps trusting the app after a rebuild. Copied to another Mac, these builds still need the quarantine step above.
 
 `wails3 task dev:browser` runs the UI in a normal browser at http://localhost:9245 with the Go backend in server mode.
 

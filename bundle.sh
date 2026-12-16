@@ -34,7 +34,25 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>12.0</string>
 </dict></plist>
 PLIST
-codesign --force --deep -s - "$APP" >/dev/null 2>&1
+# SIGN_IDENTITY overrides the identity from scripts/setup-signing.sh; "-" signs ad hoc
+name="DB Viewer Code Signing"
+id="${SIGN_IDENTITY:-}"
+if [ -n "$id" ]; then
+  name="$id"
+else
+  # by hash: signing by name fails when the keychain holds two certificates with that name
+  id=$(security find-identity -v -p codesigning 2>/dev/null | awk -v n="\"$name\"" 'index($0, n) { print $2; exit }')
+fi
+if [ -z "$id" ] || [ "$id" = "-" ]; then
+  echo "Signing ad hoc. Run scripts/setup-signing.sh once so the Keychain stops asking after each rebuild."
+  id="-"
+else
+  echo "Signing with \"$name\""
+fi
+if ! out=$(codesign --force --deep -s "$id" "$APP" 2>&1); then
+  echo "$out" >&2
+  exit 1
+fi
 echo "Built $APP ($VERSION)"
 if [ "$1" = "--install" ]; then
   rm -rf "/Applications/DB Viewer.app"

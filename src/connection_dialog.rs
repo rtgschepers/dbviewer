@@ -14,7 +14,8 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::menu::DropdownMenu as _;
 use gpui_component::switch::Switch;
-use gpui_component::{Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{Disableable as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
+use std::collections::HashSet;
 
 const SSL_MODES: &[(&str, &str)] =
     &[("", "Default"), ("disable", "Disable"), ("prefer", "Prefer"), ("require", "Require"), ("verify-ca", "Verify CA"), ("verify-full", "Verify full")];
@@ -60,6 +61,9 @@ pub struct ConnectionForm {
     test: TestState,
     saving: bool,
     error: Option<String>,
+    /// Required fields the user has left; empty ones only turn red after that or a save attempt.
+    left: HashSet<&'static str>,
+    tried: bool,
 
     paste: Entity<InputState>,
     name: Entity<InputState>,
@@ -90,6 +94,15 @@ fn port_text(p: u16) -> String {
     if p == 0 { String::new() } else { p.to_string() }
 }
 
+/// "Fill in Name" / "Fill in Host, User and Database".
+fn missing_text(missing: &[&str]) -> Option<String> {
+    match missing {
+        [] => None,
+        [one] => Some(format!("Fill in {one}")),
+        [rest @ .., last] => Some(format!("Fill in {} and {last}", rest.join(", "))),
+    }
+}
+
 impl ConnectionForm {
     fn new(existing: Option<ConnectionConfig>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let c = existing.unwrap_or_else(|| ConnectionConfig { host: "127.0.0.1".into(), ..Default::default() });
@@ -101,7 +114,8 @@ impl ConnectionForm {
         let socket = input(window, cx, "/tmp/mysql.sock", &c.socket);
         let user = input(window, cx, "", &c.user);
         let password = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(saved_hint(c.has_password)));
-        let database = input(window, cx, if c.driver == Driver::Postgres { "postgres" } else { "" }, &c.database);
+        // no "postgres" placeholder: Database is required now, so an empty field is not a default
+        let database = input(window, cx, "", &c.database);
         let default_schema = input(window, cx, if c.driver == Driver::Postgres { "public" } else { "same as database" }, &c.default_schema);
         let file_path = input(window, cx, "/path/to/database.sqlite", &c.file_path);
         let ssh_host = input(window, cx, "host or ~/.ssh/config alias", &c.ssh.host);
@@ -142,6 +156,29 @@ impl ConnectionForm {
                 this.ssh_pass_touched = true;
             }
         }));
+        let required = [
+            (&name, "Name"),
+            (&host, "Host"),
+            (&socket, "Socket path"),
+            (&user, "User"),
+            (&database, "Database"),
+            (&file_path, "Database file"),
+            (&ssh_host, "SSH host"),
+            (&ssh_key, "Key file"),
+            (&ssh_pw, "SSH password"),
+        ];
+        for (i, label) in required {
+            subs.push(cx.subscribe(i, move |this, _, ev: &InputEvent, cx| match ev {
+                InputEvent::Blur => {
+                    if this.left.insert(label) {
+                        cx.notify();
+                    }
+                }
+                // keeps the Save button and the red borders in step with what is typed
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            }));
+        }
         for i in [&name, &host, &port, &socket, &user, &password, &database, &default_schema, &file_path] {
             subs.push(cx.subscribe_in(i, window, |this, _, ev: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { .. } = ev {
@@ -168,6 +205,8 @@ impl ConnectionForm {
             test: TestState::Idle,
             saving: false,
             error: None,
+            left: HashSet::new(),
+            tried: false,
             original: c,
             paste,
             name,
@@ -191,6 +230,50 @@ impl ConnectionForm {
 
     fn val(&self, i: &Entity<InputState>, cx: &App) -> String {
         i.read(cx).value().trim().to_string()
+    }
+
+    /// Labels of the fields the current driver and mode need to connect, with whether each is filled.
+    fn required(&self, cx: &App) -> Vec<(&'static str, bool)> {
+        let has = |i: &Entity<InputState>| !self.val(i, cx).is_empty();
+        let mut list = vec![("Name", has(&self.name))];
+        if self.driver == Driver::Sqlite {
+            list.push(("Database file", has(&self.file_path)));
+            return list;
+        }
+        if self.socket_mode {
+            list.push(("Socket path", has(&self.socket)));
+        } else {
+            list.push(("Host", has(&self.host)));
+        }
+        list.push(("User", has(&self.user)));
+        list.push(("Database", has(&self.database)));
+        if self.ssh_enabled {
+            list.push(("SSH host", has(&self.ssh_host)));
+            match self.ssh_auth.as_str() {
+                "key" => list.push(("Key file", has(&self.ssh_key))),
+                // a saved password counts until the field is edited; not trimmed, spaces are valid in a password
+                "password" => list.push((
+                    "SSH password",
+                    if self.ssh_pw_touched { !self.ssh_pw.read(cx).value().is_empty() } else { self.original.ssh.has_password },
+                )),
+                _ => {}
+            }
+        }
+        list
+    }
+
+    fn missing(&self, cx: &App) -> Vec<&'static str> {
+        self.required(cx).into_iter().filter(|(_, filled)| !filled).map(|(label, _)| label).collect()
+    }
+
+    fn bad(&self, label: &str, cx: &App) -> bool {
+        (self.tried || self.left.contains(label)) && self.missing(cx).contains(&label)
+    }
+
+    /// A text input that gets a red border while it is a required field left empty.
+    fn req_input(&self, label: &'static str, i: &Entity<InputState>, cx: &App) -> gpui_component::input::Input {
+        let danger = ui(cx).danger;
+        text_input(i).when(self.bad(label, cx), |el| el.border_color(danger))
     }
 
     /// The config the form describes (write-only secrets set when touched).
@@ -275,8 +358,6 @@ impl ConnectionForm {
         self.driver = driver;
         let port_ph = driver.default_port().to_string();
         self.port.update(cx, |i, cx| i.set_placeholder(port_ph, window, cx));
-        let db_ph = if driver == Driver::Postgres { "postgres" } else { "" };
-        self.database.update(cx, |i, cx| i.set_placeholder(db_ph, window, cx));
         let schema_ph = if driver == Driver::Postgres { "public" } else { "same as database" };
         self.default_schema.update(cx, |i, cx| i.set_placeholder(schema_ph, window, cx));
         self.test = TestState::Idle;
@@ -423,12 +504,13 @@ impl ConnectionForm {
         if self.saving {
             return;
         }
-        let cfg = self.build(cx);
-        if cfg.driver == Driver::Sqlite && cfg.file_path.is_empty() {
-            self.error = Some("Choose a database file.".into());
+        self.error = None;
+        self.tried = true;
+        if !self.missing(cx).is_empty() {
             cx.notify();
             return;
         }
+        let cfg = self.build(cx);
         // a typo would otherwise become port 0, which silently means the driver default
         if cfg.driver != Driver::Sqlite {
             let bad_port = |t: String| !t.is_empty() && !t.parse::<u16>().is_ok_and(|p| p > 0);
@@ -501,6 +583,19 @@ impl ConnectionForm {
         let c = ui(cx);
         v_flex().gap(u(12.)).p(u(14.)).rounded(px(6.)).border_1().border_color(c.border).bg(c.sidebar)
     }
+}
+
+/// `field` with a red `*` after the label.
+fn req_field(label: &'static str, child: impl IntoElement, cx: &App) -> Div {
+    let c = ui(cx);
+    div()
+        .flex()
+        .flex_col()
+        .gap(u(6.))
+        .min_w_0()
+        .flex_1()
+        .child(h_flex().gap(u(2.)).text_size(u(12.5)).child(div().text_color(c.muted).child(label)).child(div().text_color(c.danger).child("*")))
+        .child(child)
 }
 
 fn looks_like_connection_text(text: &str) -> bool {
@@ -602,31 +697,31 @@ impl Render for ConnectionForm {
             });
 
         // 3. main card
-        let mut card = self.render_card(cx).child(field("Name", text_input(&self.name), cx));
+        let mut card = self.render_card(cx).child(req_field("Name", self.req_input("Name", &self.name, cx), cx));
         if is_sqlite {
-            card = card.child(field(
+            card = card.child(req_field(
                 "Database file",
                 h_flex()
                     .gap(u(6.))
-                    .child(div().flex_1().min_w_0().child(text_input(&self.file_path)))
+                    .child(div().flex_1().min_w_0().child(self.req_input("Database file", &self.file_path, cx)))
                     .child(Button::new("browse").label("Browse…").outline().large().h(u(32.)).on_click(cx.listener(|this, _, w, cx| this.browse_sqlite(w, cx)))),
                 cx,
             ));
         } else {
             card = card
                 .child(if self.socket_mode {
-                    h_flex().child(field("Socket path", text_input(&self.socket), cx))
+                    h_flex().child(req_field("Socket path", self.req_input("Socket path", &self.socket, cx), cx))
                 } else {
                     h_flex()
                         .gap(u(8.))
-                        .child(field("Host", text_input(&self.host), cx).flex_grow(1.))
+                        .child(req_field("Host", self.req_input("Host", &self.host, cx), cx).flex_grow(1.))
                         .child(div().w(u(120.)).flex_none().child(field("Port", text_input(&self.port), cx)))
                 })
                 .child(
                     h_flex()
                         .gap(u(8.))
                         .items_start()
-                        .child(field("User", text_input(&self.user), cx))
+                        .child(req_field("User", self.req_input("User", &self.user, cx), cx))
                         .child(field(
                             "Password",
                             v_flex()
@@ -650,7 +745,7 @@ impl Render for ConnectionForm {
                             cx,
                         )),
                 )
-                .child(field("Database", text_input(&self.database), cx));
+                .child(req_field("Database", self.req_input("Database", &self.database, cx), cx));
         }
 
         // 4. SSH
@@ -681,7 +776,7 @@ impl Render for ConnectionForm {
                     .child(
                         h_flex()
                             .gap(u(8.))
-                            .child(field("SSH host", text_input(&self.ssh_host), cx).flex_grow(1.))
+                            .child(req_field("SSH host", self.req_input("SSH host", &self.ssh_host, cx), cx).flex_grow(1.))
                             .child(div().w(u(120.)).flex_none().child(field("Port", text_input(&self.ssh_port), cx))),
                     )
                     .child(
@@ -707,10 +802,10 @@ impl Render for ConnectionForm {
                     1 => card.child(
                         h_flex()
                             .gap(u(8.))
-                            .child(field("Key file", text_input(&self.ssh_key), cx))
+                            .child(req_field("Key file", self.req_input("Key file", &self.ssh_key, cx), cx))
                             .child(field("Passphrase", text_input(&self.ssh_pass), cx)),
                     ),
-                    2 => card.child(field("SSH password", text_input(&self.ssh_pw), cx)),
+                    2 => card.child(req_field("SSH password", self.req_input("SSH password", &self.ssh_pw, cx), cx)),
                     _ => card.child(hint("Uses ssh-agent, your default ~/.ssh keys and ~/.ssh/config. User and port may stay empty.", cx)),
                 };
             }
@@ -797,10 +892,12 @@ impl Render for ConnectionForm {
             TestState::Ok(s) => Some((c.success, format!("✓ {s}"))),
             TestState::Failed(s) => Some((c.danger, s.clone())),
         };
+        let missing = missing_text(&self.missing(cx));
+        let message = if self.tried && missing.is_some() { missing.clone() } else { self.error.clone() };
         let footer = v_flex()
             .gap(u(8.))
             .when_some(test_line, |el, (color, text)| el.child(div().text_size(u(12.)).text_color(color).child(text)))
-            .when_some(self.error.clone(), |el, e| el.child(div().text_size(u(12.)).text_color(c.danger).child(e)))
+            .when_some(message, |el, e| el.child(div().text_size(u(12.)).text_color(c.danger).child(e)))
             .child(
                 h_flex()
                     .justify_between()
@@ -823,6 +920,8 @@ impl Render for ConnectionForm {
                                     .px(u(16.))
                                     .primary()
                                     .loading(self.saving)
+                                    .disabled(missing.is_some())
+                                    .when_some(missing, |b, m| b.tooltip(m))
                                     .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                             ),
                     ),
@@ -849,5 +948,18 @@ impl Render for ConnectionForm {
                     .children(advanced),
             )
             .child(footer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::missing_text;
+
+    #[test]
+    fn missing_fields_read_as_a_list() {
+        assert_eq!(missing_text(&[]), None);
+        assert_eq!(missing_text(&["Name"]).as_deref(), Some("Fill in Name"));
+        assert_eq!(missing_text(&["Host", "User"]).as_deref(), Some("Fill in Host and User"));
+        assert_eq!(missing_text(&["Host", "User", "Database"]).as_deref(), Some("Fill in Host, User and Database"));
     }
 }

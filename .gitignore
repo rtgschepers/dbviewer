@@ -10,3 +10,5 @@ testdata/appdata
 testdata/*.sqlite
 testdata/*.sqlite-*
 .DS_Store
+/target
+DB Viewer.app

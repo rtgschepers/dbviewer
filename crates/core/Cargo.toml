@@ -1,0 +1,25 @@
+[package]
+name = "dbviewer-core"
+version = "0.4.0"
+edition = "2024"
+
+[dependencies]
+rusqlite = { version = "0.37", features = ["bundled", "column_decltype"] }
+postgres = { version = "0.19", features = ["with-serde_json-1", "with-uuid-1", "with-chrono-0_4"] }
+postgres-native-tls = "0.5"
+native-tls = "0.2"
+mysql = { version = "26", default-features = false, features = ["minimal", "native-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+thiserror = "2"
+dirs = "6"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+url = "2"
+hex = "0.4"
+sqlformat = "0.3"
+bytes = "1"
+sqlparser = "0.58"
+
+[dev-dependencies]

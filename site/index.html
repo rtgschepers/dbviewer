@@ -4,280 +4,305 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DB Viewer</title>
-<meta name="description" content="A fast, keyboard-first desktop database viewer for PostgreSQL, MySQL and SQLite. Free and open source.">
+<meta name="description" content="A native database client for MySQL, PostgreSQL and SQLite. Type SQL and it runs, or ask in plain words and Claude writes the query for you to run. Built in Rust with GPUI.">
+<meta name="theme-color" content="#131519">
+<link rel="icon" type="image/png" href="assets/favicon.png">
 <meta property="og:title" content="DB Viewer">
-<meta property="og:description" content="A fast, keyboard-first desktop database viewer for PostgreSQL, MySQL and SQLite.">
-<meta property="og:image" content="assets/table-dark.webp">
-<link rel="icon" href="assets/favicon.png">
+<meta property="og:description" content="A native database client you can talk to.">
+<meta property="og:image" content="https://dbviewer.bitploy.nl/assets/console-dark-v2.webp">
 <style>
+/* Direction: the site is the app. Colors, type and radius are taken from DB Viewer's own
+   theme (src/theme.rs, the Delta palette): system UI font + Menlo, 6px controls, blue accent. */
 :root {
-  --bg: #0e0e10; --bg2: #131315; --bg3: #1a1a1d;
-  --bd: #ffffff12; --bd2: #ffffff22;
-  --tx: #f4f4f5; --dim: #8b8b93;
-  --ac: #3b82f6; --ok: #3fb950;
-  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+  --bg: #131519;
+  --panel: #191c20;
+  --bar: #17191d;
+  --recessed: #111216;
+  --border: #23262b;
+  --border-strong: #2e3339;
+  --hover: #24282d;
+  --text: #dee0e2;
+  --dim: #acaeb0;
+  --muted: #8b8e90;
+  --faint: #5c5e62;
+  --accent: #4f8ff7;
+  --link: #74ade8;
+  --green: #8fcf7a;
+  --orange: #e5a35b;
+  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --mono: Menlo, "SF Mono", ui-monospace, Consolas, monospace;
   color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #fafafa;
+    --panel: #f2f3f5;
+    --bar: #eceef1;
+    --recessed: #e9ebee;
+    --border: #e0e2e6;
+    --border-strong: #d0d3d8;
+    --hover: #e6e8eb;
+    --text: #1b1d21;
+    --dim: #43474e;
+    --muted: #686d75;
+    --faint: #9a9ea5;
+    --accent: #2f6fe0;
+    --link: #2f6fe0;
+    --green: #2f8a3a;
+    --orange: #b86a12;
+    color-scheme: light;
+  }
 }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
-body { margin: 0; background: var(--bg); color: var(--tx); font: 15px/1.6 var(--sans); -webkit-font-smoothing: antialiased; }
-a { color: inherit; text-decoration: none; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 var(--sans); -webkit-font-smoothing: antialiased; overflow-x: hidden; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
 img { display: block; max-width: 100%; height: auto; }
-.wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+code, kbd, .mono { font-family: var(--mono); font-size: .84em; }
+kbd { display: inline-block; min-width: 1.6em; padding: 0 5px; border-radius: 4px; border: 1px solid var(--border-strong); background: var(--panel); color: var(--dim); text-align: center; line-height: 1.5; }
+.wrap { width: 100%; max-width: 1480px; margin: 0 auto; padding: 0 16px; }
+@media (min-width: 720px) { .wrap { padding: 0 40px; } }
+@media (min-width: 1280px) { .wrap { padding: 0 56px; } }
 
-/* nav */
-nav { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter: blur(12px); border-bottom: 1px solid var(--bd); }
-nav .wrap { display: flex; align-items: center; height: 56px; gap: 24px; }
-.brand { display: flex; align-items: center; gap: 10px; font-weight: 600; letter-spacing: -.01em; }
-.brand img { width: 26px; height: 26px; border-radius: 6px; }
-nav .links { margin-left: auto; display: flex; gap: 20px; align-items: center; font-size: 14px; color: var(--dim); }
-nav .links a:hover { color: var(--tx); }
+/* nav: the app's title bar */
+nav { position: sticky; top: 0; z-index: 10; background: var(--bar); border-bottom: 1px solid var(--border); }
+nav .wrap { display: flex; align-items: center; gap: 22px; height: 52px; }
+.brand { display: flex; align-items: center; gap: 9px; color: var(--text); font-weight: 600; font-size: 15px; }
+.brand:hover { text-decoration: none; }
+.brand img { width: 22px; height: 22px; border-radius: 5px; }
+.crumb { color: var(--faint); font-size: 14px; }
+nav .links { margin-left: auto; display: flex; align-items: center; gap: 20px; font-size: 14px; }
+nav .links a { color: var(--muted); }
+nav .links a:hover { color: var(--text); text-decoration: none; }
+@media (max-width: 700px) { nav .hide-sm { display: none; } }
 
-/* buttons */
-.btn { display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 16px; border-radius: 9px; font-size: 14px; font-weight: 500; border: 1px solid var(--bd2); background: var(--bg3); color: var(--tx); transition: background .15s, border-color .15s; white-space: nowrap; }
-.btn:hover { background: #222226; border-color: #ffffff33; }
-.btn.primary { background: var(--ac); border-color: transparent; color: #fff; box-shadow: 0 0 0 1px #ffffff14 inset, 0 8px 24px -8px #3b82f699; }
-.btn.primary:hover { background: #4b8ef7; }
-.btn.sm { height: 32px; padding: 0 12px; font-size: 13px; }
-.btn svg { width: 16px; height: 16px; flex: none; }
+.btn { display: inline-flex; align-items: center; gap: 8px; height: 38px; padding: 0 14px; border-radius: 6px; font-size: 14.5px; font-weight: 550; color: var(--text); background: var(--panel); border: 1px solid var(--border-strong); }
+.btn:hover { text-decoration: none; background: var(--hover); }
+.btn svg { width: 15px; height: 15px; flex: none; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary:hover { filter: brightness(1.08); }
+.btn.sm { height: 30px; padding: 0 10px; font-size: 13.5px; }
 
-/* hero */
-.hero { padding: 88px 0 48px; text-align: center; }
-.pill { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 12px; border-radius: 99px; border: 1px solid var(--bd2); background: var(--bg2); font: 12px var(--mono); color: var(--dim); }
-.pill i { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px #3fb95026; }
-h1 { font-size: clamp(36px, 6vw, 60px); line-height: 1.05; letter-spacing: -.035em; font-weight: 650; margin: 22px auto 18px; max-width: 14ch; }
-h1 span { color: var(--dim); }
-.lead { font-size: 18px; color: var(--dim); max-width: 560px; margin: 0 auto 32px; }
-.cta { display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; }
-.sub { margin-top: 14px; font-size: 13px; color: var(--dim); }
-.sub a { text-decoration: underline; text-decoration-color: var(--bd2); text-underline-offset: 3px; }
-.sub a:hover { color: var(--tx); }
+/* screenshots: the window is the frame; traffic lights sit in the app's own title bar */
+.win { position: relative; border-radius: 10px; overflow: hidden; border: 1px solid var(--border-strong); background: var(--panel); }
+.win img { cursor: zoom-in; width: 100%; }
+.win::before { content: ""; position: absolute; top: 2.45%; left: .95%; width: 3.6%; aspect-ratio: 52 / 12; transform: translateY(-50%); pointer-events: none;
+  background:
+    radial-gradient(circle closest-side, #ec6a5e 96%, transparent) 0% 0 / 23% 100% no-repeat,
+    radial-gradient(circle closest-side, #f4bf4f 96%, transparent) 50% 0 / 23% 100% no-repeat,
+    radial-gradient(circle closest-side, #61c554 96%, transparent) 100% 0 / 23% 100% no-repeat; }
 
-/* window frame */
-.shot { position: relative; margin: 56px auto 0; border-radius: 12px; border: 1px solid var(--bd2); background: var(--bg2); overflow: hidden; box-shadow: 0 40px 120px -30px #000, 0 0 0 1px #00000080; }
-.shot .bar { position: absolute; top: 0; left: 0; height: 4.63%; display: flex; align-items: center; gap: max(4px, .6%); padding-left: 1.4%; }
-.shot .bar i { width: clamp(6px, .9vw, 12px); aspect-ratio: 1; border-radius: 50%; background: #ff5f57; }
-.shot .bar i + i { background: #febc2e; }
-.shot .bar i + i + i { background: #28c840; }
-.glow { position: relative; }
-.glow::before { content: ""; position: absolute; inset: 10% 15% auto; height: 60%; background: radial-gradient(closest-side, #3b82f633, transparent); filter: blur(40px); z-index: -1; }
+/* hero: copy left, product right, bleeding off the edge */
+.hero { padding: 72px 0 96px; border-bottom: 1px solid var(--border); overflow: hidden; }
+.hero .wrap { display: grid; gap: 48px; align-items: center; }
+@media (min-width: 1100px) { .hero .wrap { grid-template-columns: minmax(360px, 4fr) 8fr; gap: 56px; } .hero .win { width: 118%; } }
+.label { font-family: var(--mono); font-size: 12.5px; color: var(--muted); letter-spacing: .01em; }
+.label b { color: var(--accent); font-weight: 400; }
+h1 { margin: 16px 0 18px; font-size: clamp(36px, 4.6vw, 58px); line-height: 1.06; letter-spacing: -.03em; font-weight: 700; }
+.lede { margin: 0; max-width: 520px; font-size: 18px; color: var(--dim); }
+.cta { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 28px; }
+.meta { margin: 16px 0 0; font-size: 13px; color: var(--muted); }
 
-/* sections */
-section { padding: 96px 0 0; }
-.eyebrow { font: 12px var(--mono); color: var(--ac); text-transform: uppercase; letter-spacing: .08em; }
-h2 { font-size: clamp(26px, 3.6vw, 36px); letter-spacing: -.025em; line-height: 1.15; font-weight: 620; margin: 10px 0 12px; }
-.intro { color: var(--dim); max-width: 560px; margin: 0 0 40px; }
+section { padding: 96px 0; border-bottom: 1px solid var(--border); }
+h2 { margin: 8px 0 14px; font-size: clamp(26px, 3.2vw, 36px); line-height: 1.15; letter-spacing: -.02em; font-weight: 650; }
+.intro { margin: 0; max-width: 640px; color: var(--dim); font-size: 17px; }
+.split { display: grid; gap: 40px; align-items: start; margin-top: 40px; }
+@media (min-width: 1000px) { .split { grid-template-columns: 4fr 8fr; gap: 56px; } .split.flip { grid-template-columns: 8fr 4fr; } .split.flip .copy { order: 2; } }
 
-.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; background: var(--bd); border: 1px solid var(--bd); border-radius: 12px; overflow: hidden; }
-.card { background: var(--bg); padding: 26px 24px; }
-.card h3 { font-size: 15px; font-weight: 600; margin: 14px 0 6px; letter-spacing: -.01em; }
-.card p { margin: 0; color: var(--dim); font-size: 14px; }
-.ico { width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; background: var(--bg3); border: 1px solid var(--bd2); color: var(--tx); }
-.ico svg { width: 16px; height: 16px; }
-kbd { font: 11px var(--mono); padding: 1px 6px; border-radius: 5px; border: 1px solid var(--bd2); background: var(--bg3); color: var(--tx); }
+/* rules: leading element is the real UI label or key, not a decorative icon */
+.rules { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--border); }
+.rules li { padding: 16px 0; border-bottom: 1px solid var(--border); }
+.rules .k { display: block; margin-bottom: 6px; font-family: var(--mono); font-size: 12.5px; color: var(--muted); }
+.rules b { font-weight: 600; }
+.rules p { margin: 2px 0 0; color: var(--dim); font-size: 15px; }
+.badge { display: inline-block; padding: 0 6px; border-radius: 4px; font-family: var(--sans); font-size: 12px; font-weight: 600; line-height: 20px; }
+.badge.ok { color: var(--green); background: color-mix(in srgb, var(--green) 14%, transparent); }
+.badge.warn { color: var(--orange); background: color-mix(in srgb, var(--orange) 15%, transparent); }
 
-.split { display: grid; grid-template-columns: 1fr 1.35fr; gap: 48px; align-items: center; }
-.split.rev { grid-template-columns: 1.35fr 1fr; }
-.split.rev .txt { order: 2; }
-.split .shot { margin: 0; }
-.list { list-style: none; padding: 0; margin: 20px 0 0; display: grid; gap: 10px; color: var(--dim); font-size: 14px; }
-.list li { display: flex; gap: 10px; }
-.list li::before { content: ""; flex: none; width: 5px; height: 5px; margin-top: 9px; border-radius: 50%; background: var(--ac); }
+/* transcript: what actually happens in the console */
+.transcript { margin-top: 22px; padding: 14px 16px; border-radius: 6px; background: var(--recessed); border: 1px solid var(--border); font-family: var(--mono); font-size: 13px; line-height: 1.7; color: var(--dim); overflow-x: auto; }
+.transcript .q { color: var(--text); }
+.transcript .kw { color: #c678dd; }
+.transcript .s { color: #98c379; }
+.transcript .c { color: var(--faint); }
 
-.dbs { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 24px; }
-.db { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--bd2); background: var(--bg2); font-size: 13px; }
-.db b { font: 600 10px var(--mono); padding: 2px 5px; border-radius: 4px; background: var(--bg3); border: 1px solid var(--bd2); color: var(--dim); }
+/* spec sheet, styled as the app's own data grid */
+.sheet { margin-top: 40px; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; overflow-x: auto; background: var(--bg); }
+.sheet table { width: 100%; border-collapse: collapse; font-size: 14.5px; min-width: 620px; }
+.sheet th, .sheet td { padding: 9px 14px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; }
+.sheet th { background: var(--recessed); font-weight: 500; color: var(--text); white-space: nowrap; }
+.sheet th span { margin-left: 6px; font-family: var(--mono); font-size: 11.5px; color: var(--faint); font-weight: 400; }
+.sheet td.n, .sheet th.n { width: 44px; text-align: right; color: var(--faint); font-family: var(--mono); font-size: 12.5px; border-right: 1px solid var(--border); }
+.sheet td.f { font-family: var(--mono); font-size: 13.5px; color: var(--text); white-space: nowrap; }
+.sheet td.d { color: var(--dim); }
+.sheet tr:last-child td { border-bottom: 0; }
+.sheet tbody tr:hover td { background: var(--panel); }
 
-.themes { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
-.themes .shot { margin: 0; }
-.themes figcaption { margin-top: 10px; font-size: 13px; color: var(--dim); text-align: center; }
+.duo { display: grid; gap: 28px; margin-top: 40px; }
+@media (min-width: 900px) { .duo { grid-template-columns: 1fr 1fr; } }
+figure { margin: 0; }
+figcaption { margin-top: 10px; font-size: 14px; color: var(--muted); }
 
-.dl { margin: 96px 0 0; padding: 56px 32px; border: 1px solid var(--bd2); border-radius: 16px; background: radial-gradient(120% 120% at 50% 0%, #3b82f61f, transparent 60%), var(--bg2); text-align: center; }
-.dl h2 { margin-top: 0; }
-.dl .cta { margin-top: 24px; }
-.note { max-width: 620px; margin: 24px auto 0; font-size: 13px; color: var(--dim); }
-.note code { font: 12px var(--mono); background: var(--bg3); border: 1px solid var(--bd); padding: 2px 6px; border-radius: 5px; color: var(--tx); display: block; width: fit-content; max-width: 100%; margin: 8px auto; white-space: nowrap; overflow-x: auto; }
+/* download */
+.dl { display: grid; gap: 32px; align-items: start; }
+@media (min-width: 900px) { .dl { grid-template-columns: 1fr 1fr; gap: 56px; } }
+.dl .icon { width: 56px; height: 56px; border-radius: 12px; margin-bottom: 18px; }
+.steps { margin: 0; padding: 16px 18px; border-radius: 6px; background: var(--recessed); border: 1px solid var(--border); font-size: 14px; color: var(--dim); }
+.steps p { margin: 0 0 10px; }
+.steps p:last-child { margin: 0; }
+.steps code { display: block; margin-top: 6px; padding: 8px 10px; border-radius: 4px; background: var(--bg); border: 1px solid var(--border); color: var(--text); white-space: pre-wrap; word-break: break-all; }
 
-footer { margin-top: 96px; border-top: 1px solid var(--bd); padding: 28px 0 40px; color: var(--dim); font-size: 13px; }
-footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-footer a:hover { color: var(--tx); }
+footer { padding: 32px 0 48px; color: var(--muted); font-size: 13.5px; }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; }
+footer a { color: var(--muted); }
 
-@media (max-width: 860px) {
-  .grid { grid-template-columns: 1fr 1fr; }
-  .split, .split.rev, .themes { grid-template-columns: 1fr; gap: 28px; }
-  .split.rev .txt { order: 0; }
-}
-@media (max-width: 560px) {
-  .wrap { padding: 0 16px; }
-  .grid { grid-template-columns: 1fr; }
-  .hero { padding-top: 56px; }
-  nav .links .hide-sm { display: none; }
-  .dl { padding: 40px 20px; }
-}
+/* lightbox */
+.lb { position: fixed; inset: 0; z-index: 50; display: none; align-items: center; justify-content: center; padding: 24px; background: rgba(8, 9, 11, .9); cursor: zoom-out; }
+.lb.open { display: flex; }
+.lb img { max-width: min(1800px, 100%); max-height: 100%; width: auto; height: auto; border-radius: 10px; border: 1px solid #2e3339; }
+.lb button { position: absolute; top: 14px; right: 14px; width: 36px; height: 36px; border-radius: 6px; border: 1px solid #2e3339; background: #191c20; color: #dee0e2; font-size: 20px; line-height: 1; cursor: pointer; }
 </style>
 </head>
 <body>
 
 <nav>
   <div class="wrap">
-    <a class="brand" href="#"><img src="assets/icon.png" alt="">DB Viewer</a>
+    <a class="brand" href="#"><img src="assets/icon.png" alt="" width="22" height="22">DB Viewer</a>
+    <span class="crumb hide-sm">/ for MySQL, PostgreSQL and SQLite</span>
     <div class="links">
+      <a class="hide-sm" href="#console">Console</a>
+      <a class="hide-sm" href="#grid">Data grid</a>
       <a class="hide-sm" href="#features">Features</a>
       <a class="hide-sm" href="#download">Download</a>
-      <a class="btn sm" href="https://github.com/AVMG20/dbviewer">
-        <svg viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
-        GitHub
-      </a>
+      <a class="btn sm" href="https://github.com/AVMG20/dbviewer">GitHub</a>
     </div>
   </div>
 </nav>
 
 <header class="hero">
   <div class="wrap">
-    <span class="pill"><i></i>Free &amp; open source · MIT</span>
-    <h1>Your databases, <span>without the clutter.</span></h1>
-    <p class="lead">A fast desktop client for PostgreSQL, MySQL and SQLite. Browse, filter and edit tables, run queries, and keep production safe with read-only connections.</p>
-    <div class="cta">
-      <a class="btn primary" id="dl-main" href="#download">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v8m0 0L5 7m3 3 3-3M3 13h10"/></svg>
-        <span>Download</span>
-      </a>
-      <a class="btn" href="https://github.com/AVMG20/dbviewer">View on GitHub</a>
-    </div>
-    <p class="sub">macOS, Windows and Linux · <a href="https://github.com/AVMG20/dbviewer/releases">All releases</a></p>
-
-    <div class="glow">
-      <div class="shot">
-        <div class="bar"><i></i><i></i><i></i></div>
-        <img src="assets/table-dark.webp" width="2000" height="1206" alt="DB Viewer showing the sales_order table with a WHERE filter">
+    <div>
+      <div class="label"><b>v2</b> · rewritten in Rust + GPUI · macOS</div>
+      <h1>A database client you can talk to.</h1>
+      <p class="lede">Type SQL and it runs. Type a question and Claude reads your schema, writes the query, and waits for you to press Run.</p>
+      <div class="cta">
+        <a class="btn primary" id="dl-main" href="#download">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v8.5M4.5 7 8 10.5 11.5 7M3 13.5h10"/></svg>
+          <span>Download</span>
+        </a>
+        <a class="btn" href="https://github.com/AVMG20/dbviewer">Source on GitHub</a>
       </div>
+      <p class="meta">Free and open source, MIT licensed · <a href="https://github.com/AVMG20/dbviewer/releases">Releases</a></p>
+    </div>
+    <div class="win hero-win">
+      <img src="assets/console-dark-v2.webp" width="1920" height="1200" alt="The console: a question in plain English, the SQL Claude wrote with a Read-only badge, and the result rows">
     </div>
   </div>
 </header>
 
+<section id="console">
+  <div class="wrap">
+    <div class="label">console</div>
+    <h2>One box for SQL and questions.</h2>
+    <p class="intro">There is no mode switch. When you send, the text is parsed for your database's dialect: valid SQL runs as typed, and anything else, including SQL with a typo, goes to Claude.</p>
+    <div class="transcript" aria-label="Example console session">
+      <div class="q">› who are our top customers by revenue on completed orders?</div>
+      <div class="c">  Claude · read 2 tables · 3.1 s</div>
+      <div>  <span class="kw">SELECT</span> customer_email, <span class="kw">COUNT</span>(*) <span class="kw">AS</span> orders, <span class="kw">ROUND</span>(<span class="kw">SUM</span>(grand_total), 2) <span class="kw">AS</span> revenue</div>
+      <div>  <span class="kw">FROM</span> sales_order <span class="kw">WHERE</span> state = <span class="s">'complete'</span> <span class="kw">GROUP BY</span> customer_email <span class="kw">ORDER BY</span> revenue <span class="kw">DESC LIMIT</span> 8;</div>
+      <div class="c">  Read-only · press Run · 8 rows · 1 ms</div>
+    </div>
+    <div class="split">
+      <ul class="rules copy">
+        <li><span class="k"><kbd>⌘</kbd> <kbd>↵</kbd></span><b>Nothing runs behind your back</b><p>AI-written SQL waits for you. Edit it, then press Run.</p></li>
+        <li><span class="k"><span class="badge ok">Read-only</span> <span class="badge warn">Writes · UPDATE sales_order</span></span><b>Every statement is labelled</b><p>You see whether a query changes data before you run it. Writes on a connection marked red ask first.</p></li>
+        <li><span class="k">@sales_order · /explain · /fix · /format</span><b>The thread is the context</b><p>Ask a follow-up like “now group that by month”. Mention tables to pin them, or use slash commands.</p></li>
+        <li><span class="k">haiku · sonnet · opus · thinking</span><b>Your Claude, your model</b><p>Uses the Claude Code CLI you are signed in to. Pick a model and thinking effort per thread.</p></li>
+      </ul>
+      <div class="win"><img src="assets/console-dark-v2.webp" width="1920" height="1200" loading="lazy" alt="An AI answer card with SQL, a Read-only badge and the result grid"></div>
+    </div>
+  </div>
+</section>
+
+<section id="grid">
+  <div class="wrap">
+    <div class="label">data grid</div>
+    <h2>Edit rows the way you edit a spreadsheet, then check the SQL.</h2>
+    <p class="intro">The grid is drawn directly on the GPU, so scrolling through thousands of rows stays smooth. Changes are staged until you save them.</p>
+    <div class="split flip">
+      <ul class="rules copy">
+        <li><span class="k">double-click · paste · <kbd>⌘</kbd> <kbd>Z</kbd></span><b>Staged edits with undo</b><p>Edit cells, paste ranges, add or duplicate rows. Undo and redo work on the staged changes.</p></li>
+        <li><span class="k"><kbd>⌘</kbd> <kbd>S</kbd></span><b>See the exact SQL first</b><p>Saving shows the UPDATE, INSERT and DELETE statements before anything is sent.</p></li>
+        <li><span class="k"><kbd>⌘</kbd> <kbd>F</kbd></span><b>Find on the page, or in the whole table</b><p>Matches light up as you type. One click turns the search into a WHERE clause.</p></li>
+        <li><span class="k">WHERE paid orders from last week</span><b>Filter in SQL or in words</b><p>The WHERE bar completes column names, and turns a plain sentence into a filter.</p></li>
+      </ul>
+      <div class="win"><img src="assets/find-dark-v2.webp" width="1920" height="1200" loading="lazy" alt="The table view with the find bar highlighting matching cells"></div>
+    </div>
+  </div>
+</section>
+
 <section id="features">
   <div class="wrap">
-    <div class="eyebrow">Features</div>
-    <h2>Everything you reach for, nothing you don't.</h2>
-    <p class="intro">Built for people who live in their database: keyboard-first, fast on schemas with hundreds of tables, and careful with your data.</p>
-    <div class="grid">
-      <div class="card">
-        <div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11 2.5 13.5 5 6 12.5H3.5V10z"/></svg></div>
-        <h3>Staged editing</h3>
-        <p>Edit cells inline, add or delete rows, paste from a spreadsheet. Nothing is written until you hit Save, and then it all runs in one transaction.</p>
-      </div>
-      <div class="card">
-        <div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg></div>
-        <h3>Read-only connections</h3>
-        <p>Mark a connection read-only and it's enforced by the UI, the backend and the database session itself. Give production a red tab so you always know where you are.</p>
-      </div>
-      <div class="card">
-        <div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg></div>
-        <h3>Type to search</h3>
-        <p>Focus the sidebar and start typing. It matches table names and column names, so <kbd>email</kbd> finds every table that stores one.</p>
-      </div>
-      <div class="card">
-        <div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m5 5-3 3 3 3M11 5l3 3-3 3"/></svg></div>
-        <h3>SQL console</h3>
-        <p>Schema-aware autocomplete, dialect highlighting, multiple result tabs, history and saved queries. <kbd>⌘ Enter</kbd> runs the statement under the cursor.</p>
-      </div>
-      <div class="card">
-        <div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 9.5 9.5 6.5M7 4.5l1-1a2.8 2.8 0 0 1 4 4l-1 1M9 11.5l-1 1a2.8 2.8 0 0 1-4-4l1-1"/></svg></div>
-        <h3>Follow foreign keys</h3>
-        <p><kbd>⌘</kbd>-click a foreign key value to jump to the row it points to. Mouse back and forward buttons take you back again.</p>
-      </div>
-      <div class="card">
-        <div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="12" height="9" rx="1.5"/><path d="M5 4V3h6v1M5 8.5h6"/></svg></div>
-        <h3>Copy as anything</h3>
-        <p>Copy a selection as TSV, CSV, JSON, SQL INSERT or Markdown. Export whole tables or query results to a file.</p>
-      </div>
+    <div class="label">features</div>
+    <h2>What else is in the box.</h2>
+    <div class="sheet">
+      <table>
+        <thead><tr><th class="n"></th><th>feature<span>TEXT</span></th><th>details<span>TEXT</span></th></tr></thead>
+        <tbody>
+          <tr><td class="n">1</td><td class="f">databases</td><td class="d">MySQL / MariaDB, PostgreSQL and SQLite, with dialect-aware completion and quoting.</td></tr>
+          <tr><td class="n">2</td><td class="f">ssh_tunnels</td><td class="d">Through your system ssh, so your ssh config and agent just work. Reconnects after the Mac sleeps.</td></tr>
+          <tr><td class="n">3</td><td class="f">import</td><td class="d">Drop in a Laravel <code>.env</code> or paste a connection URL and the form fills itself in.</td></tr>
+          <tr><td class="n">4</td><td class="f">structure</td><td class="d">Columns, indexes, foreign keys, triggers and DDL. Edit a table and preview the ALTER first.</td></tr>
+          <tr><td class="n">5</td><td class="f">foreign_keys</td><td class="d">Jump from an order to its customer and back, with history.</td></tr>
+          <tr><td class="n">6</td><td class="f">find_in_database</td><td class="d">Search every table and column for a value, then open the matching rows.</td></tr>
+          <tr><td class="n">7</td><td class="f">export</td><td class="d">CSV, TSV, JSON, Markdown or INSERT statements, from a table, a selection or a result.</td></tr>
+          <tr><td class="n">8</td><td class="f">palette</td><td class="d"><kbd>⌘</kbd> <kbd>K</kbd> jumps to any table, column, connection or saved query.</td></tr>
+          <tr><td class="n">9</td><td class="f">read_only</td><td class="d">Mark a connection read-only, or color it red so writes always ask first.</td></tr>
+          <tr><td class="n">10</td><td class="f">footprint</td><td class="d">A native Rust app, around 100 MB of memory with a few tabs open.</td></tr>
+        </tbody>
+      </table>
     </div>
-  </div>
-</section>
-
-<section>
-  <div class="wrap split">
-    <div class="txt">
-      <div class="eyebrow">Query</div>
-      <h2>A console that knows your schema.</h2>
-      <p class="intro" style="margin:0">Tables, columns and aliases complete as you type. Tab accepts a suggestion. Results open in their own tabs so you can compare runs side by side.</p>
-      <ul class="list">
-        <li>Run the current statement or the whole script</li>
-        <li>EXPLAIN with one click</li>
-        <li>Query history and saved queries per connection</li>
-      </ul>
+    <div class="duo">
+      <figure><div class="win"><img src="assets/palette-dark-v2.webp" width="1920" height="1200" loading="lazy" alt="The command palette searching tables"></div><figcaption>The palette, searching for “sales”.</figcaption></figure>
+      <figure><div class="win"><img src="assets/structure-dark-v2.webp" width="1920" height="1200" loading="lazy" alt="The structure view listing columns, types and keys"></div><figcaption>The structure of <code>sales_order</code>, with its foreign keys.</figcaption></figure>
     </div>
-    <div class="shot"><div class="bar"><i></i><i></i><i></i></div><img src="assets/console-dark.webp" width="2000" height="1206" loading="lazy" alt="SQL console with a GROUP BY query and its result"></div>
-  </div>
-</section>
-
-<section>
-  <div class="wrap split rev">
-    <div class="txt">
-      <div class="eyebrow">Find</div>
-      <h2>976 tables? Just start typing.</h2>
-      <p class="intro" style="margin:0">The sidebar filters as you type, across tables and their columns. <kbd>⌘ K</kbd> jumps to any table in the project, and WHERE and ORDER BY take plain SQL with highlighting and completion.</p>
-    </div>
-    <div class="shot"><div class="bar"><i></i><i></i><i></i></div><img src="assets/search-dark.webp" width="2000" height="1206" loading="lazy" alt="Sidebar search matching tables and columns named email"></div>
-  </div>
-</section>
-
-<section>
-  <div class="wrap split">
-    <div class="txt">
-      <div class="eyebrow">Connect</div>
-      <h2>Paste a URL and you're in.</h2>
-      <p class="intro" style="margin:0">Paste a connection URL or a Laravel <code style="font:13px var(--mono)">.env</code> and the form fills itself. Group connections into projects and give each one a color.</p>
-      <ul class="list">
-        <li>TCP or Unix socket</li>
-        <li>SSH tunnels using your agent and <code style="font:13px var(--mono)">~/.ssh</code> keys and config</li>
-        <li>Passwords stay on your machine</li>
-      </ul>
-      <div class="dbs">
-        <span class="db"><b>PG</b>PostgreSQL</span>
-        <span class="db"><b>MY</b>MySQL / MariaDB</span>
-        <span class="db"><b>SQ</b>SQLite</span>
-      </div>
-    </div>
-    <div class="shot"><div class="bar"><i></i><i></i><i></i></div><img src="assets/connect-dark.webp" width="2000" height="1206" loading="lazy" alt="New connection dialog"></div>
   </div>
 </section>
 
 <section>
   <div class="wrap">
-    <div class="eyebrow">Themes</div>
-    <h2>Dark or light, your call.</h2>
-    <p class="intro">Follows your system by default.</p>
-    <div class="themes">
-      <figure style="margin:0"><div class="shot"><img src="assets/table-dark.webp" width="2000" height="1206" loading="lazy" alt="Dark theme"></div><figcaption>Dark</figcaption></figure>
-      <figure style="margin:0"><div class="shot"><img src="assets/table-light.webp" width="2000" height="1206" loading="lazy" alt="Light theme"></div><figcaption>Light</figcaption></figure>
+    <div class="label">themes</div>
+    <h2>Dark, light, or whatever your Mac is set to.</h2>
+    <div class="duo">
+      <figure><div class="win"><img src="assets/table-dark-v2.webp" width="1920" height="1200" loading="lazy" alt="Table view, dark theme"></div><figcaption>Dark</figcaption></figure>
+      <figure><div class="win"><img src="assets/table-light-v2.webp" width="1920" height="1200" loading="lazy" alt="Table view, light theme"></div><figcaption>Light</figcaption></figure>
     </div>
   </div>
 </section>
 
-<div class="wrap">
-  <div class="dl" id="download">
-    <h2>Download DB Viewer</h2>
-    <p style="color:var(--dim);margin:0">Free, open source, no account needed.</p>
-    <div class="cta">
-      <a class="btn primary" data-os="mac" href="https://github.com/AVMG20/dbviewer/releases/latest/download/DB-Viewer-macos-universal.zip">
-        <svg viewBox="0 0 16 16" fill="currentColor"><path d="M11.2 8.5c0-1.6 1.3-2.4 1.4-2.5-.8-1.1-2-1.3-2.4-1.3-1-.1-2 .6-2.5.6s-1.3-.6-2.2-.6C4.4 4.7 3.3 5.4 2.7 6.5c-1.2 2.1-.3 5.2.9 6.9.6.8 1.2 1.7 2.1 1.7.8 0 1.2-.5 2.2-.5s1.3.5 2.2.5c.9 0 1.5-.8 2-1.7.6-.9.9-1.8.9-1.9 0 0-1.8-.7-1.8-3zM9.6 3.6c.5-.6.8-1.3.7-2.1-.7 0-1.5.5-2 1-.4.5-.8 1.3-.7 2.1.8.1 1.5-.4 2-1z"/></svg>
-        macOS
-      </a>
-      <a class="btn" data-os="win" href="https://github.com/AVMG20/dbviewer/releases/latest/download/DB-Viewer-windows-x64-setup.exe">
-        <svg viewBox="0 0 16 16" fill="currentColor"><path d="M1 2.8 6.6 2v5.4H1zm0 10.4 5.6.8V8.6H1zM7.4 1.9 15 1v6.4H7.4zm0 12.2L15 15V8.6H7.4z"/></svg>
-        Windows
-      </a>
-      <a class="btn" data-os="linux" href="https://github.com/AVMG20/dbviewer/releases/latest/download/DB-Viewer-linux-amd64.deb">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m4 5 3 3-3 3M8.5 11.5h4"/></svg>
-        Linux (.deb)
-      </a>
+<section id="download" style="border-bottom:0">
+  <div class="wrap dl">
+    <div>
+      <img class="icon" src="assets/icon.png" width="56" height="56" alt="">
+      <h2 style="margin-top:0">Download DB Viewer</h2>
+      <p class="intro">Free and open source. No account. The AI features are optional and use your own Claude Code login.</p>
+      <div class="cta">
+        <a class="btn primary" data-os="mac" href="https://github.com/AVMG20/dbviewer/releases/latest/download/DB-Viewer-macos-universal.zip">
+          <svg viewBox="0 0 16 16" fill="currentColor"><path d="M11.2 8.5c0-1.6 1.3-2.4 1.4-2.5-.8-1.1-2-1.3-2.4-1.3-1-.1-2 .6-2.5.6s-1.3-.6-2.2-.6C4.4 4.7 3.3 5.4 2.7 6.5c-1.2 2.1-.3 5.2.9 6.9.6.8 1.2 1.7 2.1 1.7.8 0 1.2-.5 2.2-.5s1.3.5 2.2.5c.9 0 1.5-.8 2-1.7.6-.9.9-1.8.9-1.9 0 0-1.8-.7-1.8-3zM9.6 3.6c.5-.6.8-1.3.7-2.1-.7 0-1.5.5-2 1-.4.5-.8 1.3-.7 2.1.8.1 1.5-.4 2-1z"/></svg>
+          Download for macOS
+        </a>
+        <a class="btn" href="https://github.com/AVMG20/dbviewer">Build from source</a>
+      </div>
+      <p class="meta">The Rust version runs on macOS. Windows and Linux builds of the previous version are on the <a href="https://github.com/AVMG20/dbviewer/releases">releases page</a>.</p>
     </div>
-    <p class="sub">Also available: <a href="https://github.com/AVMG20/dbviewer/releases/latest/download/DB-Viewer-windows-x64-portable.zip">Windows portable</a> · <a href="https://github.com/AVMG20/dbviewer/releases/latest/download/DB-Viewer-linux-amd64.tar.gz">Linux .tar.gz</a> · <a href="https://github.com/AVMG20/dbviewer">build from source</a></p>
-    <p class="note">The builds aren't signed yet. On macOS, move the app to Applications and run <code>xattr -dr com.apple.quarantine "/Applications/DB Viewer.app"</code> once. On Windows, choose “More info → Run anyway” in SmartScreen. Linux needs GTK 4 and WebKitGTK 6.</p>
+    <div class="steps">
+      <p><b>First launch.</b> The app isn't notarized yet. Move it to Applications, then run this once:</p>
+      <p><code>xattr -dr com.apple.quarantine "/Applications/DB Viewer.app"</code></p>
+      <p><b>AI features.</b> Install <a href="https://claude.com/claude-code">Claude Code</a> and sign in. DB Viewer finds the <code style="display:inline;padding:0 4px;margin:0">claude</code> CLI by itself; everything else works without it.</p>
+    </div>
   </div>
-</div>
+</section>
 
 <footer>
   <div class="wrap">
@@ -286,16 +311,26 @@ footer a:hover { color: var(--tx); }
   </div>
 </footer>
 
+<div class="lb" id="lb" role="dialog" aria-modal="true" aria-label="Screenshot"><button type="button" aria-label="Close">&times;</button><img alt=""></div>
 <script>
 (function () {
-  var ua = navigator.userAgent, os = /Mac/.test(ua) ? "mac" : /Win/.test(ua) ? "win" : /Linux|X11/.test(ua) ? "linux" : null;
-  if (!os) return;
-  var btn = document.querySelector('[data-os="' + os + '"]');
-  if (!btn) return;
-  document.querySelectorAll("[data-os]").forEach(function (b) { b.classList.toggle("primary", b === btn); });
   var main = document.getElementById("dl-main");
-  main.href = btn.href;
-  main.querySelector("span").textContent = "Download for " + (os === "mac" ? "macOS" : os === "win" ? "Windows" : "Linux");
+  if (/Mac/.test(navigator.userAgent)) {
+    main.href = document.querySelector('[data-os="mac"]').href;
+    main.querySelector("span").textContent = "Download for macOS";
+  }
+  var lb = document.getElementById("lb"), big = lb.querySelector("img");
+  function close() { lb.classList.remove("open"); big.removeAttribute("src"); document.body.style.overflow = ""; }
+  document.querySelectorAll(".win img").forEach(function (img) {
+    img.addEventListener("click", function () {
+      big.src = img.currentSrc || img.src;
+      big.alt = img.alt;
+      lb.classList.add("open");
+      document.body.style.overflow = "hidden";
+    });
+  });
+  lb.addEventListener("click", close);
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape" && lb.classList.contains("open")) close(); });
 })();
 </script>
 </body>

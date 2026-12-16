@@ -44,7 +44,7 @@ else
   id=$(security find-identity -v -p codesigning 2>/dev/null | awk -v n="\"$name\"" 'index($0, n) { print $2; exit }')
 fi
 if [ -z "$id" ] || [ "$id" = "-" ]; then
-  echo "Signing ad hoc. Run scripts/setup-signing.sh once so the Keychain stops asking after each rebuild."
+  echo "Signing ad hoc. Run scripts/setup-signing.sh once to sign every build with the same identity."
   id="-"
 else
   echo "Signing with \"$name\""

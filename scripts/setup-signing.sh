@@ -1,6 +1,6 @@
 #!/bin/sh
-# Creates the self-signed identity bundle.sh signs with (run once), so the Keychain keeps trusting
-# the app after a rebuild. Same identity as the Go build's darwin:setup:signing task.
+# Creates the self-signed identity bundle.sh signs with (run once); macOS still asks once per rebuild
+# since it has no Team ID. Same identity as the Go build's darwin:setup:signing task.
 set -eu
 name="DB Viewer Code Signing"
 if security find-identity -v -p codesigning | grep -qF "\"$name\""; then

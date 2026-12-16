@@ -253,6 +253,24 @@ struct Tab {
     _sub: Subscription,
 }
 
+/// Closing a console ends its session, which rolls back an open transaction.
+fn end_console_session(tab: &Tab, cx: &App) {
+    let TabView::Console(v) = &tab.view else { return };
+    let v = v.read(cx);
+    let session = v.tab_id().to_string();
+    let query = match &v.running {
+        Some(crate::console_view::Running::Sql { query_id, .. }) => Some(query_id.clone()),
+        _ => None,
+    };
+    state::run(cx, move |core| {
+        if let Some(q) = query {
+            core.cancel_query(&q);
+        }
+        core.close_session(&session);
+    })
+    .detach();
+}
+
 #[derive(Clone, Copy)]
 enum CloseMany {
     Others,
@@ -735,7 +753,8 @@ impl DbApp {
 
     fn remove_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let was_active = self.active == Some(ix);
-        self.tabs.remove(ix);
+        let tab = self.tabs.remove(ix);
+        end_console_session(&tab, cx);
         if self.tabs.is_empty() {
             self.active = None;
             self.focus_handle.focus(window, cx);
@@ -759,7 +778,11 @@ impl DbApp {
     fn close_where(&mut self, pred: impl Fn(&TabSpec) -> bool, window: &mut Window, cx: &mut Context<Self>) {
         let active_id = self.active.and_then(|ix| self.tabs.get(ix)).map(|t| t.spec.id.clone());
         let active_ix = self.active;
-        self.tabs.retain(|t| !pred(&t.spec));
+        let (gone, kept): (Vec<Tab>, Vec<Tab>) = std::mem::take(&mut self.tabs).into_iter().partition(|t| pred(&t.spec));
+        self.tabs = kept;
+        for t in &gone {
+            end_console_session(t, cx);
+        }
         match active_id.and_then(|id| self.tabs.iter().position(|t| t.spec.id == id)) {
             Some(ix) => {
                 self.active = Some(ix);

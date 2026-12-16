@@ -16,6 +16,7 @@ use crate::data_dialogs;
 use crate::data_sql::{self, SharedSqlContext};
 use crate::data_ui;
 use crate::grid::{DataGrid, GridEvent};
+use crate::shell_workspace::{self, WsEvent};
 use crate::state;
 use crate::views::ViewEvent;
 
@@ -92,6 +93,9 @@ pub struct ConsoleView {
     pub(crate) schemas: Vec<String>,
     pub(crate) running: Option<Running>,
     pub(crate) status: Option<SharedString>,
+    /// The thread's session is inside a transaction (from the last run's results).
+    pub(crate) tx_open: bool,
+    tx_idle: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
 
@@ -131,7 +135,18 @@ impl ConsoleView {
             st.set_highlighter("text", cx);
             st
         });
-        let subs = vec![cx.subscribe_in(&composer, window, Self::on_composer_event)];
+        let subs = vec![
+            cx.subscribe_in(&composer, window, Self::on_composer_event),
+            // a reconnect, database switch or disconnect closes the session; "connecting" alone does not
+            cx.subscribe(&shell_workspace::ws(cx), |this: &mut Self, ws, ev: &WsEvent, cx| {
+                if let WsEvent::StatusChanged(id) = ev
+                    && *id == this.conn_id
+                    && !ws.read(cx).is_connecting(id)
+                {
+                    this.set_tx_open(false, cx);
+                }
+            }),
+        ];
         let provider = AiProvider::Claude;
         let model = data_ai::default_model(provider, cx);
         let list = ListState::new(0, ListAlignment::Top, px(1200.));
@@ -164,6 +179,8 @@ impl ConsoleView {
             schemas: Vec::new(),
             running: None,
             status: None,
+            tx_open: false,
+            tx_idle: None,
             _subs: subs,
         };
         if let Some(sql) = sql {
@@ -178,6 +195,19 @@ impl ConsoleView {
         let conn = self.conn_id.clone();
         let key = thread_key(&self.conn_id, &self.thread_id);
         data_sql::load_index(&self.sql_ctx, self.conn_id.clone(), self.schema.clone(), cx);
+        // a project switch keeps the session, so a reopened tab may still hold a transaction
+        let session = self.thread_id.clone();
+        let tx = state::run(cx, move |core| core.session_in_transaction(&session));
+        cx.spawn(async move |this, cx| {
+            let open = tx.await;
+            this.update(cx, |this, cx| {
+                if open && this.running.is_none() {
+                    this.set_tx_open(true, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
         let task = state::run(cx, move |core| {
             let cfg = core.get_connection(&conn).ok();
             let driver = core.driver_of(&conn).unwrap_or_default();
@@ -807,6 +837,18 @@ impl ConsoleView {
         cx.notify();
     }
 
+    fn set_tx_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.tx_open = open;
+        // the core drops a session after 30 idle minutes, which rolls the transaction back
+        self.tx_idle = open.then(|| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_secs(30 * 60)).await;
+                this.update(cx, |this, cx| this.set_tx_open(false, cx)).ok();
+            })
+        });
+        cx.notify();
+    }
+
     /// Wraps query results in entries (grids for result sets) and subscribes to the grids.
     fn make_entries(&mut self, results: Vec<QueryResult>, window: &mut Window, cx: &mut Context<Self>) -> Vec<ResultEntry> {
         let driver = self.driver;
@@ -846,6 +888,13 @@ impl ConsoleView {
     fn sql_finished(&mut self, id: BlockId, res: dbviewer_core::Result<Vec<QueryResult>>, ddl: bool, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(&self.running, Some(Running::Sql { block, .. }) if *block == id) {
             self.running = None;
+        }
+        // EXPLAIN does not report the session's transaction state
+        let explain = self.sql_mut(id).is_some_and(|s| s.explain);
+        if let Ok(results) = &res
+            && !explain
+        {
+            self.set_tx_open(results.last().is_some_and(|r| r.in_transaction), cx);
         }
         let (state, error, results) = match res {
             Ok(results) => {

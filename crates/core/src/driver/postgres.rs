@@ -20,6 +20,8 @@ pub(crate) enum Tls {
 pub(crate) struct PgConn {
     pub client: ::postgres::Client,
     tls: Tls,
+    /// Console session in a transaction block, kept by query::pg_tx_after (the driver has no tx status).
+    pub tx: bool,
 }
 
 impl From<::postgres::Error> for Error {
@@ -158,7 +160,7 @@ impl PgConn {
             };
             err(ErrorCode::Db, msg)
         })?;
-        Ok(PgConn { client, tls })
+        Ok(PgConn { client, tls, tx: false })
     }
 
     pub fn cancel_handle(&self) -> CancelHandle {

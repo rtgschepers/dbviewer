@@ -616,6 +616,9 @@ pub struct QueryResult {
     pub duration_ms: i64,
     /// Per-statement error (run_query); "" on success.
     pub error: String,
+    /// run_query: the console session is inside a transaction after this statement (a failed
+    /// Postgres transaction counts as open). Always false elsewhere.
+    pub in_transaction: bool,
     /// Set when the result maps 1:1 to a single table with a PK, so the grid can allow editing.
     pub source: Option<TableRef>,
 }

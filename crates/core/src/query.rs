@@ -23,12 +23,17 @@ const SESSION_IDLE: Duration = Duration::from_secs(30 * 60);
 pub(crate) struct Running {
     conn_id: String,
     pub requested: AtomicBool,
+    /// KILL QUERY reached the server, so the MySQL session (and its transaction) can stay.
+    killed: AtomicBool,
     handle: Mutex<Option<(CancelHandle, Arc<Pool>)>>,
 }
 
 impl Running {
     pub fn canceled(&self) -> bool {
         self.requested.load(Ordering::SeqCst)
+    }
+    pub fn killed(&self) -> bool {
+        self.killed.load(Ordering::SeqCst)
     }
     pub fn set_handle(&self, c: &PooledConn) {
         if let Some(h) = c.cancel_handle() {
@@ -47,8 +52,10 @@ impl Running {
                     let _ = driver::postgres::cancel_with(&token, &tls);
                 }
                 CancelHandle::My(id) => {
-                    if let Ok(mut c) = pool.side_conn() {
-                        let _ = c.batch(&format!("KILL QUERY {id}"));
+                    if let Ok(mut c) = pool.side_conn()
+                        && c.batch(&format!("KILL QUERY {id}")).is_ok()
+                    {
+                        self.killed.store(true, Ordering::SeqCst);
                     }
                 }
                 CancelHandle::Lite(i) => i.interrupt(),
@@ -89,7 +96,12 @@ pub(crate) struct Runner {
 impl Runner {
     pub fn track(&self, id: &str, conn_id: &str) -> Track<'_> {
         let id = if id.is_empty() { format!("anon-{}", crate::util::new_id()) } else { id.to_string() };
-        let run = Arc::new(Running { conn_id: conn_id.into(), requested: AtomicBool::new(false), handle: Mutex::new(None) });
+        let run = Arc::new(Running {
+            conn_id: conn_id.into(),
+            requested: AtomicBool::new(false),
+            killed: AtomicBool::new(false),
+            handle: Mutex::new(None),
+        });
         self.running.lock().unwrap().insert(id.clone(), run.clone());
         Track { runner: self, id, run }
     }
@@ -114,6 +126,15 @@ impl Runner {
                 c.discard();
             }
         }
+    }
+
+    /// A session's transaction state as of its last statement, without a round trip.
+    pub fn in_transaction(&self, id: &str) -> bool {
+        let s = self.sessions.lock().unwrap().get(id).cloned();
+        let Some(s) = s else { return false };
+        let mut g = s.lock().unwrap();
+        // past SESSION_IDLE the next sweep drops it, which rolls the transaction back
+        g.last_used.elapsed() <= SESSION_IDLE && g.conn.as_mut().is_some_and(|c| c.in_transaction(false).unwrap_or(false))
     }
 
     /// Cancels running queries of a connection and drops its sessions (disconnect, reconfigure).
@@ -234,6 +255,9 @@ impl Runner {
             if g.conn.is_none() {
                 let mut c = pool.get()?;
                 c.discard(); // a session connection never goes back to the pool
+                if !pool.read_only {
+                    c.track_transactions();
+                }
                 g.conn = Some(c);
                 g.schema.clear();
             }
@@ -753,11 +777,11 @@ pub(crate) fn run(ctx: &ConsoleCtx, pool: &Arc<Pool>, req: &QueryRequest) -> Res
     if ranges.is_empty() {
         return Err(invalid("no SQL to run"));
     }
-    let stmts: Vec<(String, sqltok::Class)> =
-        ranges.iter().map(|r| (req.sql[r.start..r.end].to_string(), sqltok::classify(d, &r.tokens))).collect();
+    let stmts: Vec<(String, sqltok::Class, &[sqltok::Token])> =
+        ranges.iter().map(|r| (req.sql[r.start..r.end].to_string(), sqltok::classify(d, &r.tokens), r.tokens.as_slice())).collect();
     let unterminated = sqltok::tokenize(d, &req.sql).unterminated;
     if pool.read_only {
-        for (i, (_, cl)) in stmts.iter().enumerate() {
+        for (i, (_, cl, _)) in stmts.iter().enumerate() {
             let mut why = cl.read_only.clone();
             if why.is_empty() && unterminated && i == stmts.len() - 1 {
                 why = "unterminated string, identifier or comment".into();
@@ -776,7 +800,7 @@ pub(crate) fn run(ctx: &ConsoleCtx, pool: &Arc<Pool>, req: &QueryRequest) -> Res
     let track = ctx.runner.track(&req.query_id, &pool.cfg.id);
     let mut lease = ctx.runner.acquire(pool, &req.session_id, &req.schema)?;
     let mut out = vec![];
-    for (i, (sql, class)) in stmts.iter().enumerate() {
+    for (i, (sql, class, toks)) in stmts.iter().enumerate() {
         if track.run.canceled() {
             break;
         }
@@ -787,7 +811,7 @@ pub(crate) fn run(ctx: &ConsoleCtx, pool: &Arc<Pool>, req: &QueryRequest) -> Res
                 return r;
             };
             track.run.set_handle(c);
-            let res = if pool.read_only {
+            let mut res = if pool.read_only {
                 match c.batch(crate::conn::begin_read_only(d)) {
                     Ok(()) => {
                         let r = run_one(c, sql, max_rows);
@@ -807,10 +831,24 @@ pub(crate) fn run(ctx: &ConsoleCtx, pool: &Arc<Pool>, req: &QueryRequest) -> Res
             };
             track.run.clear_handle();
             if let Some(c) = slot.as_ref() {
-                let broken = c.is_broken() || (!res.error.is_empty() && track.run.canceled() && d == Driver::Mysql);
+                // a cancel whose KILL QUERY failed may leave the statement running on this conn
+                let broken = c.is_broken() || (!res.error.is_empty() && track.run.canceled() && !track.run.killed() && d == Driver::Mysql);
                 let stale = res.error.is_empty() && d == Driver::Postgres && matches!(class.first.as_str(), "discard" | "deallocate");
                 if broken || stale {
                     *slot = None; // the session starts fresh next time
+                }
+            }
+            // a throw-away conn (no session id) is dropped after the run, so it never holds a transaction
+            if !pool.read_only && !req.session_id.is_empty()
+                && let Some(c) = slot.as_mut()
+            {
+                if let Conn::Pg(pg) = &mut **c {
+                    pg.tx = pg_tx_after(pg.tx, toks);
+                }
+                // has_more: the rest of the rows were cut off with KILL QUERY
+                match c.in_transaction(!res.error.is_empty() || res.has_more) {
+                    Ok(open) => res.in_transaction = open,
+                    Err(_) => *slot = None,
                 }
             }
             res
@@ -838,6 +876,23 @@ pub(crate) fn run(ctx: &ConsoleCtx, pool: &Arc<Pool>, req: &QueryRequest) -> Res
         }
     }
     Ok(out)
+}
+
+/// Postgres transaction state after a console statement, from the statements that open and end a
+/// block. COMMIT and ROLLBACK end it even when they fail; any other failure leaves it open (aborted).
+fn pg_tx_after(open: bool, toks: &[sqltok::Token]) -> bool {
+    let word = |i: usize| toks.get(i).map(|t| t.lower.as_str()).unwrap_or("");
+    let chain = toks.windows(2).any(|w| w[0].is("and") && w[1].is("chain"));
+    let next = if matches!(word(1), "work" | "transaction") { word(2) } else { word(1) };
+    match word(0) {
+        "begin" => true,
+        "start" => word(1) == "transaction" || open,
+        // COMMIT/ROLLBACK PREPARED run outside a block; ROLLBACK TO keeps it; AND CHAIN starts the next one
+        "commit" | "rollback" if word(1) == "prepared" || next == "to" || chain => open,
+        "commit" | "rollback" | "end" | "abort" => false,
+        "prepare" if word(1) == "transaction" => false,
+        _ => open,
+    }
 }
 
 /// Whether an `EXPLAIN …` runs the statement: `EXPLAIN ANALYZE`, also inside a Postgres
@@ -1074,6 +1129,92 @@ pub(crate) fn find(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pg_transaction_rules() {
+        let after = |open: bool, sql: &str| pg_tx_after(open, &sqltok::split(Driver::Postgres, sql)[0].tokens);
+        for sql in ["BEGIN", "begin isolation level serializable", "START TRANSACTION", "BEGIN WORK"] {
+            assert!(after(false, sql), "{sql}");
+        }
+        for sql in ["COMMIT", "END", "ROLLBACK", "abort", "COMMIT WORK", "PREPARE TRANSACTION 'x'", "COMMIT AND NO CHAIN"] {
+            assert!(!after(true, sql), "{sql}");
+        }
+        // statements that keep the current state either way
+        for sql in ["SELECT 1", "INSERT INTO t VALUES (1)", "ROLLBACK TO SAVEPOINT a", "ROLLBACK WORK TO a", "COMMIT AND CHAIN", "ROLLBACK AND CHAIN", "COMMIT PREPARED 'x'", "ROLLBACK PREPARED 'x'", "SAVEPOINT a", "START"] {
+            assert!(after(true, sql), "{sql} closed it");
+            assert!(!after(false, sql), "{sql} opened it");
+        }
+    }
+
+    /// Transaction state reported by run_query on a SQLite session (the Go build's txstate test).
+    #[test]
+    fn sqlite_transaction_state() {
+        let dir = std::env::temp_dir().join(format!("dbv-tx-{}", crate::util::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tx.sqlite");
+        rusqlite::Connection::open(&path).unwrap().execute_batch("CREATE TABLE tx_t (id INTEGER PRIMARY KEY, s TEXT)").unwrap();
+        let core = crate::Core::open_in(dir.join("state")).unwrap();
+        let pid = core.projects().unwrap()[0].id.clone();
+        let file_path = path.to_string_lossy().into_owned();
+        let save = |read_only: bool| {
+            core.save_connection(ConnectionConfig { project_id: pid.clone(), driver: Driver::Sqlite, file_path: file_path.clone(), read_only, ..Default::default() })
+                .unwrap()
+                .id
+        };
+        let id = save(false);
+        let run = |id: &str, sql: &str, session: &str| {
+            core.run_query(&QueryRequest { conn_id: id.into(), sql: sql.into(), session_id: session.into(), ..Default::default() }).unwrap()
+        };
+        let open = |sql: &str, want: bool| {
+            let r = run(&id, sql, "tx-tab");
+            let last = r.last().unwrap();
+            assert_eq!(last.in_transaction, want, "{sql} (error {:?})", last.error);
+        };
+        let insert = "INSERT INTO tx_t (s) VALUES ('x')";
+        open("SELECT 1", false);
+        open("BEGIN", true);
+        open(insert, true);
+        open("COMMIT", false);
+        open("BEGIN", true);
+        open("ROLLBACK", false);
+        let flags: Vec<bool> = run(&id, &format!("BEGIN; {insert}; ROLLBACK"), "tx-tab").iter().map(|r| r.in_transaction).collect();
+        assert_eq!(flags, [true, true, false]);
+        // a failed statement keeps the transaction open
+        open("BEGIN", true);
+        let r = run(&id, "SELECT * FROM dbviewer_no_such_table", "tx-tab");
+        assert!(!r[0].error.is_empty() && r[0].in_transaction, "{:?}", r[0]);
+        open("ROLLBACK", false);
+        // closing the session rolls back
+        open("BEGIN", true);
+        assert!(core.session_in_transaction("tx-tab"));
+        core.close_session("tx-tab");
+        assert!(!core.session_in_transaction("tx-tab"));
+        open("SELECT 1", false);
+        assert!(!core.session_in_transaction("tx-tab"));
+        assert!(!core.session_in_transaction("no-such-session"));
+        // disconnecting closes the console sessions of the connection
+        open("BEGIN", true);
+        core.disconnect(&id).unwrap();
+        core.connect(&id, None).unwrap();
+        open("SELECT 1", false);
+        // without a session id the conn is thrown away after the run
+        assert!(!run(&id, "BEGIN", "")[0].in_transaction);
+        open("BEGIN IMMEDIATE", true);
+        open("SAVEPOINT a", true);
+        open("ROLLBACK TO a", true);
+        open("RELEASE a", true);
+        open("END", false);
+        // a savepoint outside BEGIN starts a transaction
+        open("SAVEPOINT b", true);
+        open("RELEASE b", false);
+        core.close_session("tx-tab");
+        // a read-only connection never reports an open transaction
+        let ro = save(true);
+        for sql in ["SELECT 1", "SELECT COUNT(*) FROM tx_t"] {
+            let r = run(&ro, sql, "ro");
+            assert!(!r[0].in_transaction, "{sql} on ro: {:?}", r[0]);
+        }
+    }
 
     #[test]
     fn explain_analyze_guard() {

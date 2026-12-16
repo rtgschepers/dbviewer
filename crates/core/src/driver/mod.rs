@@ -228,6 +228,22 @@ impl Conn {
         }
     }
 
+    /// Turns on what `in_transaction` needs; for console session connections.
+    pub fn track_transactions(&mut self) {
+        if let Conn::My(c) = self {
+            c.track_transactions();
+        }
+    }
+
+    /// Whether a console session is inside a transaction; an error means the conn should be dropped.
+    pub fn in_transaction(&mut self, refresh: bool) -> Result<bool> {
+        match self {
+            Conn::Pg(c) => Ok(c.tx),
+            Conn::My(c) => c.in_transaction(refresh),
+            Conn::Lite(c) => Ok(!c.conn.is_autocommit()),
+        }
+    }
+
 }
 
 pub(crate) fn placeholder(d: Driver, n: usize) -> String {

@@ -404,6 +404,27 @@ impl ConsoleView {
             .into_any_element()
     }
 
+    /// Warning pill while the thread's session holds an uncommitted transaction.
+    fn tx_badge(&self, cx: &App) -> AnyElement {
+        let color = cx.theme().warning;
+        div()
+            .id("tx-open")
+            .flex_none()
+            .mr_1()
+            .px(u(6.))
+            .py(u(1.))
+            .rounded(u(4.))
+            .border_1()
+            .border_color(color.opacity(0.4))
+            .bg(color.opacity(0.12))
+            .text_size(u(11.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(color)
+            .child("Transaction open")
+            .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("Run COMMIT or ROLLBACK. Closing the tab rolls it back.").build(window, cx))
+            .into_any_element()
+    }
+
     fn result_actions(&self, id: BlockId, i: usize, r: &ResultEntry, truncated: bool, summarize: bool, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.running.is_some();
         let theme = cx.theme();
@@ -958,6 +979,7 @@ impl ConsoleView {
                                     .child(provider_btn)
                                     .child(effort_btn)
                                     .child(div().flex_1().min_w_0())
+                                    .when(self.tx_open && !self.read_only, |el| el.child(self.tx_badge(cx)))
                                     .child(send_btn),
                             ),
                     ),

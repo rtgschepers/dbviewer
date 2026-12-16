@@ -13,6 +13,8 @@ pub(crate) struct MyConn {
     conn: ::mysql::Conn,
     opts: std::sync::Arc<::mysql::Opts>,
     broken: bool,
+    /// Transaction state from the server's session tracker; None while the tracker is off.
+    tx: Option<bool>,
 }
 
 impl From<::mysql::Error> for Error {
@@ -82,7 +84,8 @@ impl MyConn {
             .tcp_keepalive_probe_count(Some(3))
             .prefer_socket(false)
             .stmt_cache_size(Some(64))
-            .additional_capabilities(CapabilityFlags::CLIENT_FOUND_ROWS)
+            // session tracking: the crate keeps the status flags private, so tx state comes from OK packets
+            .additional_capabilities(CapabilityFlags::CLIENT_FOUND_ROWS | CapabilityFlags::CLIENT_SESSION_TRACK)
             .init(init);
         if let Some(p) = tunnel_port {
             b = b.ip_or_hostname(Some("127.0.0.1")).tcp_port(p);
@@ -122,7 +125,7 @@ impl MyConn {
             }
             Err(e) => return Err(e.into()),
         };
-        Ok(MyConn { conn: conn.0, opts: std::sync::Arc::new(conn.1), broken: false })
+        Ok(MyConn { conn: conn.0, opts: std::sync::Arc::new(conn.1), broken: false, tx: None })
     }
 
     pub fn thread_id(&self) -> u32 {
@@ -145,7 +148,46 @@ impl MyConn {
     }
 
     pub fn batch(&mut self, sql: &str) -> Result<()> {
-        self.conn.query_drop(sql).map_err(|e| self.mark(e))
+        self.conn.query_drop(sql).map_err(|e| self.mark(e))?;
+        self.note_tx();
+        Ok(())
+    }
+
+    /// Asks the server to report transaction state changes; servers without the tracker always report none.
+    pub fn track_transactions(&mut self) {
+        if self.conn.query_drop("SET SESSION session_track_transaction_info = 'STATE'").is_ok() {
+            self.tx = Some(false);
+        }
+    }
+
+    /// Reads the tracker's state from the last OK packet; it is only sent when it changes.
+    fn note_tx(&mut self) {
+        if self.tx.is_none() {
+            return;
+        }
+        let Ok(changes) = self.conn.session_state_changes() else { return };
+        for c in changes {
+            if let Ok(::mysql::session_state_change::SessionStateChange::TransactionState(s)) = c.decode() {
+                // first char: T = explicit, I = implicit (autocommit off), _ = none
+                self.tx = Some(matches!(s.as_bytes().first(), Some(b'T' | b'I')));
+            }
+        }
+    }
+
+    /// Whether the session is in a transaction; an error means the conn should go. `refresh` runs a no-op first:
+    /// an error or a result cut off with KILL QUERY ends without an OK packet, and the crate drops COM_PING's.
+    pub fn in_transaction(&mut self, refresh: bool) -> Result<bool> {
+        if self.tx.is_none() {
+            return Ok(false);
+        }
+        // a cancel's KILL QUERY that arrives late can interrupt the first try; only a dead conn should go
+        if refresh && self.batch("DO 0").is_err() && !self.broken {
+            self.batch("DO 0")?;
+        }
+        if self.broken {
+            return Err(crate::util::internal("connection lost"));
+        }
+        Ok(self.tx == Some(true))
     }
 
     pub fn query(&mut self, sql: &str, params: &[Param], sink: &mut dyn Sink) -> Result<Outcome> {
@@ -171,7 +213,10 @@ impl MyConn {
             }
         };
         match res {
-            Ok(out) => Ok(out),
+            Ok(out) => {
+                self.note_tx();
+                Ok(out)
+            }
             Err(RunErr::My(e)) => Err(self.mark(e)),
             Err(RunErr::Sink(e)) => Err(e),
         }

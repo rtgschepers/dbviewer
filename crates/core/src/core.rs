@@ -678,6 +678,10 @@ impl Core {
     pub fn cancel_query(&self, query_id: &str) -> bool {
         self.runner.cancel(query_id)
     }
+    /// Whether a console session holds a transaction, for a reopened tab; runs no query.
+    pub fn session_in_transaction(&self, session_id: &str) -> bool {
+        self.runner.in_transaction(session_id)
+    }
     /// Releases a console session (SET/USE/BEGIN state). Rolls back an open transaction.
     pub fn close_session(&self, session_id: &str) {
         self.runner.close_session(session_id)

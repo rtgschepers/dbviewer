@@ -874,3 +874,120 @@ CREATE TABLE IF NOT EXISTS catalog_product_entity_text (value_id INTEGER PRIMARY
     let r = q(&c, &cfg.id, &ans.sql);
     assert!(r[0].error.is_empty(), "{}", r[0].error);
 }
+
+/// Transaction state reported by run_query on a console session (the Go build's txstate test).
+fn tx_state(c: &Core, id: &str, d: Driver) {
+    let t = format!("dbv_core_test_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let ddl = match d {
+        Driver::Postgres => format!("create table {t} (id serial primary key, s text)"),
+        Driver::Mysql => format!("create table {t} (id int auto_increment primary key, s varchar(20)) engine=InnoDB"),
+        Driver::Sqlite => format!("create table {t} (id integer primary key, s text)"),
+    };
+    assert!(q(c, id, &ddl)[0].error.is_empty());
+    let session = "tx-tab";
+    let run = |sql: &str| c.run_query(&QueryRequest { conn_id: id.into(), sql: sql.into(), session_id: session.into(), ..Default::default() }).unwrap();
+    let open = |sql: &str, want: bool| {
+        let r = run(sql);
+        let last = r.last().unwrap();
+        assert_eq!(last.in_transaction, want, "{sql} (error {:?})", last.error);
+    };
+    let insert = format!("INSERT INTO {t} (s) VALUES ('x')");
+
+    open("SELECT 1", false);
+    open("BEGIN", true);
+    open(&insert, true);
+    open("COMMIT", false);
+    open("BEGIN", true);
+    open("ROLLBACK", false);
+    let flags: Vec<bool> = run(&format!("BEGIN; {insert}; ROLLBACK")).iter().map(|r| r.in_transaction).collect();
+    assert_eq!(flags, [true, true, false]);
+
+    // a failed statement keeps the transaction open (Postgres: aborted, still needs ROLLBACK)
+    open("BEGIN", true);
+    let r = run("SELECT * FROM dbviewer_no_such_table");
+    assert!(!r[0].error.is_empty() && r[0].in_transaction, "{:?}", r[0]);
+    if d == Driver::Postgres {
+        let r = run("SELECT 1");
+        assert!(r[0].error.contains("aborted") && r[0].in_transaction, "{:?}", r[0]);
+    }
+    open("ROLLBACK", false);
+
+    // closing the session rolls back; so does a disconnect
+    open("BEGIN", true);
+    c.close_session(session);
+    open("SELECT 1", false);
+    open("BEGIN", true);
+    c.disconnect(id).unwrap();
+    c.connect(id, None).unwrap();
+    open("SELECT 1", false);
+    // without a session id the conn is thrown away after the run
+    assert!(!q(c, id, "BEGIN")[0].in_transaction);
+
+    match d {
+        Driver::Mysql => {
+            // a canceled statement is stopped with KILL QUERY, so the session and its transaction stay
+            let count = format!("SELECT COUNT(*) FROM {t}");
+            let Value::Int { v: before } = run(&count)[0].rows[0][0] else { panic!() };
+            open("BEGIN", true);
+            open(&insert, true);
+            let qid = "tx-cancel";
+            std::thread::scope(|s| {
+                let h = s.spawn(|| {
+                    c.run_query(&QueryRequest { conn_id: id.into(), sql: "SELECT SLEEP(5)".into(), session_id: session.into(), query_id: qid.into(), ..Default::default() })
+                        .unwrap()
+                });
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                assert!(c.cancel_query(qid));
+                let r = h.join().unwrap();
+                assert!(r[0].in_transaction, "{:?}", r[0]);
+            });
+            let r = run(&count);
+            assert!(r[0].error.is_empty() && r[0].in_transaction, "{:?}", r[0]);
+            assert_eq!(r[0].rows[0][0], Value::Int { v: before + 1 }, "the insert was rolled back");
+            open("ROLLBACK", false);
+            // a failing DDL statement commits implicitly before it fails
+            open("BEGIN", true);
+            open(&insert, true);
+            let r = run(&format!("CREATE TABLE {t} (id int)"));
+            assert!(!r[0].error.is_empty() && !r[0].in_transaction, "{:?}", r[0]);
+            // autocommit off: the next statement opens a transaction
+            open("SET autocommit = 0", false);
+            open(&insert, true);
+            open("COMMIT", false);
+            // a result cut off at max rows ends without the OK packet that reports the implicit transaction
+            open("SET SESSION cte_max_recursion_depth = 200000", false);
+            open(&format!("CREATE TABLE {t}_big ENGINE=InnoDB AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 200000) SELECT i FROM n"), false);
+            let r = run(&format!("SELECT * FROM {t}_big"));
+            assert!(r[0].truncated && r[0].in_transaction, "{:?}", r[0].error);
+            open("COMMIT", false);
+            open("SET autocommit = 1", false);
+            open("START TRANSACTION", true);
+            open(&format!("LOCK TABLES {t} WRITE"), false);
+            open("UNLOCK TABLES", false);
+            q(c, id, &format!("DROP TABLE {t}_big"));
+        }
+        Driver::Postgres => {
+            // DEALLOCATE discards the session conn, which rolls back
+            open("BEGIN", true);
+            open("DEALLOCATE ALL", false);
+            open("SELECT 1", false);
+        }
+        Driver::Sqlite => {}
+    }
+    c.close_session(session);
+    q(c, id, &format!("DROP TABLE {t}"));
+}
+
+#[test]
+fn transaction_state_mysql() {
+    let c = core("tx-mysql");
+    let Some(cfg) = mysql_conn(&c, "dbviewer_dummy", false) else { return };
+    tx_state(&c, &cfg.id, Driver::Mysql);
+}
+
+#[test]
+fn transaction_state_postgres() {
+    let c = core("tx-pg");
+    let Some(cfg) = pg_conn(&c) else { return };
+    tx_state(&c, &cfg.id, Driver::Postgres);
+}

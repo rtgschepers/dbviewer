@@ -81,6 +81,8 @@ pub struct Project {
     pub id: String,
     pub name: String,
     pub sort_order: i64,
+    /// Connections follow sort_order (set by dragging) instead of environment, then name.
+    pub custom_order: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

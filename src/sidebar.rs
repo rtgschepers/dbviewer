@@ -1156,7 +1156,13 @@ impl Sidebar {
                     });
                 }
                 let name = conn.name.clone();
-                menu.separator()
+                let mut menu = menu.separator();
+                if ws.read(cx).project().is_some_and(|p| p.custom_order) {
+                    menu = menu.item(item("Sort by environment", Some(Icon::new(Lucide("sort-ascending"))), Box::new(|_, _, cx| {
+                        shell_workspace::ws(cx).update(cx, |ws, cx| ws.reset_connection_order(cx));
+                    })));
+                }
+                menu
                     .item({
                         let id = id.clone();
                         item("Edit…", Some(Icon::new(Lucide("pencil"))), Box::new(move |this, w, cx| this.edit_connection(&id, w, cx)))

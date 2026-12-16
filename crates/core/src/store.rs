@@ -19,7 +19,8 @@ const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
-  sort_order INTEGER NOT NULL DEFAULT 0
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  custom_order INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS connections (
   id TEXT PRIMARY KEY,
@@ -53,6 +54,19 @@ CREATE TABLE IF NOT EXISTS ui_state (
   value TEXT NOT NULL
 );
 "#;
+
+/// ui_state key set once the user reorders projects by hand (same key as the Go build).
+const CUSTOM_PROJECT_ORDER_KEY: &str = "order:customProjects";
+
+/// Adds columns that CREATE TABLE IF NOT EXISTS skips on databases from older builds.
+fn migrate(db: &Connection) -> Result<()> {
+    let has: bool = db.query_row("SELECT COUNT(*) > 0 FROM pragma_table_info('projects') WHERE name = 'custom_order'", [], |r| r.get(0))?;
+    if !has {
+        // DEFAULT 0: existing sort_order values come from creation order, not a choice
+        db.execute_batch("ALTER TABLE projects ADD COLUMN custom_order INTEGER NOT NULL DEFAULT 0")?;
+    }
+    Ok(())
+}
 
 fn secret_key(conn_id: &str, kind: &str) -> String {
     format!("conn:{conn_id}:{kind}")
@@ -258,6 +272,7 @@ impl Store {
         db.pragma_update(None, "foreign_keys", 1)?;
         let _: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
         db.execute_batch(SCHEMA_SQL)?;
+        migrate(&db)?;
         let s = Store { db: Mutex::new(db), secrets: Secrets::new(dir) };
         s.ensure_default_project()?;
         Ok(s)
@@ -277,8 +292,8 @@ impl Store {
     pub(crate) fn projects(&self) -> Result<Vec<Project>> {
         self.ensure_default_project()?;
         let db = self.db.lock().unwrap();
-        let mut st = db.prepare("SELECT id, name, sort_order FROM projects ORDER BY sort_order, name")?;
-        let rows = st.query_map([], |r| Ok(Project { id: r.get(0)?, name: r.get(1)?, sort_order: r.get(2)? }))?;
+        let mut st = db.prepare("SELECT id, name, sort_order, custom_order FROM projects ORDER BY sort_order, name")?;
+        let rows = st.query_map([], |r| Ok(Project { id: r.get(0)?, name: r.get(1)?, sort_order: r.get(2)?, custom_order: r.get(3)? }))?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
@@ -290,6 +305,7 @@ impl Store {
         let db = self.db.lock().unwrap();
         if p.id.is_empty() {
             p.id = new_id();
+            p.custom_order = false;
             p.sort_order = db.query_row("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM projects", [], |r| r.get(0))?;
             db.execute("INSERT INTO projects (id, name, sort_order) VALUES (?, ?, ?)", params![p.id, p.name, p.sort_order])?;
             return Ok(p);
@@ -298,6 +314,8 @@ impl Store {
         if n == 0 {
             return Err(not_found(format!("project {} not found", p.id)));
         }
+        // custom_order only changes through reorder / reset, so report the stored value
+        p.custom_order = db.query_row("SELECT custom_order FROM projects WHERE id = ?", [&p.id], |r| r.get(0))?;
         Ok(p)
     }
 
@@ -327,14 +345,28 @@ impl Store {
         Ok(ids)
     }
 
+    /// Stores a hand-picked project order, which replaces the A-Z default.
     pub(crate) fn reorder_projects(&self, ids: &[String]) -> Result<()> {
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
         for (i, id) in ids.iter().enumerate() {
             tx.execute("UPDATE projects SET sort_order = ? WHERE id = ?", params![i as i64, id])?;
         }
+        tx.execute(
+            "INSERT INTO ui_state (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [CUSTOM_PROJECT_ORDER_KEY],
+        )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Whether projects follow sort_order instead of the A-Z default.
+    pub(crate) fn custom_project_order(&self) -> Result<bool> {
+        Ok(self.ui_state(CUSTOM_PROJECT_ORDER_KEY)?.is_some_and(|v| !v.is_empty()))
+    }
+
+    pub(crate) fn reset_project_order(&self) -> Result<()> {
+        self.set_ui_state(CUSTOM_PROJECT_ORDER_KEY, "")
     }
 
     // -- connections -----------------------------------------------------------------------
@@ -520,6 +552,7 @@ impl Store {
         Ok(())
     }
 
+    /// Stores a hand-picked connection order for a project, which replaces its default order.
     pub(crate) fn reorder_connections(&self, project_id: &str, ids: &[String]) -> Result<()> {
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
@@ -544,7 +577,17 @@ impl Store {
                 }
             }
         }
+        tx.execute("UPDATE projects SET custom_order = 1 WHERE id = ?", [project_id])?;
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Puts the connections of a project back on the default order (environment, then name).
+    pub(crate) fn reset_connection_order(&self, project_id: &str) -> Result<()> {
+        let n = self.db.lock().unwrap().execute("UPDATE projects SET custom_order = 0 WHERE id = ?", [project_id])?;
+        if n == 0 {
+            return Err(not_found(format!("project {project_id} not found")));
+        }
         Ok(())
     }
 
@@ -878,6 +921,90 @@ mod tests {
         }
         s.saved_queries("").unwrap();
         s.history("", "", 5).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn temp_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("dbv-store-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn project_by_id(s: &Store, id: &str) -> Project {
+        s.projects().unwrap().into_iter().find(|p| p.id == id).expect("project")
+    }
+
+    #[test]
+    fn project_order_flag() {
+        let dir = temp_dir();
+        let s = Store::open(&dir).unwrap();
+        assert!(!s.custom_project_order().unwrap(), "new store starts on A-Z");
+        let a = s.save_project(Project { name: "B".into(), ..Default::default() }).unwrap();
+        let mut ids = vec![a.id.clone()];
+        ids.extend(s.projects().unwrap().into_iter().map(|p| p.id).filter(|id| *id != a.id));
+        s.reorder_projects(&ids).unwrap();
+        assert!(s.custom_project_order().unwrap(), "reorder sets the custom project order");
+        assert_eq!(project_by_id(&s, &a.id).sort_order, 0);
+
+        drop(s);
+        let s = Store::open(&dir).unwrap();
+        assert!(s.custom_project_order().unwrap(), "survives a reopen");
+        s.reset_project_order().unwrap();
+        assert!(!s.custom_project_order().unwrap(), "reset clears it");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn connection_order_flag() {
+        let dir = temp_dir();
+        let s = Store::open(&dir).unwrap();
+        let p = s.save_project(Project { name: "P".into(), ..Default::default() }).unwrap();
+        let other = s.save_project(Project { name: "Other".into(), ..Default::default() }).unwrap();
+        assert!(!p.custom_order && !project_by_id(&s, &p.id).custom_order, "new project starts on the default order");
+        let mut ids = vec![];
+        for n in ["one", "two"] {
+            let c = ConnectionConfig { project_id: p.id.clone(), name: n.into(), driver: Driver::Sqlite, file_path: format!("{n}.sqlite"), ..Default::default() };
+            ids.insert(0, s.save_connection(c).unwrap().id);
+        }
+        s.reorder_connections(&p.id, &ids).unwrap();
+        assert!(project_by_id(&s, &p.id).custom_order, "reorder sets the project's custom order");
+        assert!(!project_by_id(&s, &other.id).custom_order, "another project keeps its order");
+        // renaming must not clear the flag, even when the caller sends false
+        let renamed = s.save_project(Project { id: p.id.clone(), name: "P2".into(), custom_order: false, ..Default::default() }).unwrap();
+        assert!(renamed.custom_order, "rename cleared the custom order");
+
+        drop(s);
+        let s = Store::open(&dir).unwrap();
+        assert!(project_by_id(&s, &p.id).custom_order, "survives a reopen");
+        s.reset_connection_order(&p.id).unwrap();
+        assert!(!project_by_id(&s, &p.id).custom_order, "reset clears it");
+        let e = s.reset_connection_order("missing").unwrap_err();
+        assert_eq!(e.code, ErrorCode::NotFound);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn migrate_adds_custom_order() {
+        let dir = temp_dir();
+        // a state db from a build before custom_order existed, with sort_order values from creation
+        {
+            let db = Connection::open(dir.join("state.sqlite")).unwrap();
+            db.execute_batch(
+                "CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0);
+                 INSERT INTO projects (id, name, sort_order) VALUES ('a', 'Zeta', 0), ('b', 'Alpha', 1);",
+            )
+            .unwrap();
+        }
+        let s = Store::open(&dir).unwrap();
+        let ps = s.projects().unwrap();
+        assert_eq!(ps.len(), 2);
+        assert!(ps.iter().all(|p| !p.custom_order), "projects start on the default order after migration");
+        assert!(!s.custom_project_order().unwrap());
+        s.reorder_connections("a", &[]).unwrap();
+        assert!(project_by_id(&s, "a").custom_order, "custom_order column is writable after migration");
+        // a second open must not try to add the column again
+        drop(s);
+        Store::open(&dir).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 

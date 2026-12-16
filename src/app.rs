@@ -1042,6 +1042,7 @@ impl DbApp {
         let project_name = ws_r.project_name();
         let projects: Vec<Project> = ws_r.projects.clone();
         let current = ws_r.project_id.clone();
+        let custom_project_order = ws_r.custom_project_order;
         let weak = cx.entity().downgrade();
 
         // Breadcrumb of the active tab.
@@ -1081,14 +1082,20 @@ impl DbApp {
                 let w1 = weak.clone();
                 let w2 = weak.clone();
                 let w3 = weak.clone();
-                menu.separator()
+                menu = menu
+                    .separator()
                     .item(shell_menu::item("New project…").icon(Icon::new(IconName::Plus)).on_click(move |_, window, cx| {
                         w1.update(cx, |this, cx| this.new_project(window, cx)).ok();
                     }))
                     .item(shell_menu::item("Rename project…").icon(Icon::new(Lucide("pencil"))).on_click(move |_, window, cx| {
                         w2.update(cx, |this, cx| this.rename_project(window, cx)).ok();
-                    }))
-                    .separator()
+                    }));
+                if custom_project_order {
+                    menu = menu.item(shell_menu::item("Sort A–Z").icon(Icon::new(Lucide("sort-ascending"))).on_click(|_, _, cx| {
+                        shell_workspace::ws(cx).update(cx, |ws, cx| ws.reset_project_order(cx));
+                    }));
+                }
+                menu.separator()
                     .item(shell_menu::item("Delete project…").icon(Icon::new(Lucide("trash"))).danger().on_click(move |_, window, cx| {
                         w3.update(cx, |this, cx| this.delete_project(window, cx)).ok();
                     }))

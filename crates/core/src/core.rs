@@ -238,9 +238,11 @@ impl Core {
 
     // -- projects ------------------------------------------------------------------------------
 
-    /// All projects in sort order. Creates a "Default" project when there is none.
+    /// All projects in display order (A-Z unless reordered by hand); creates "Default" when there is none.
     pub fn projects(&self) -> Result<Vec<Project>> {
-        self.store.projects()
+        let mut list = self.store.projects()?;
+        crate::order::sort_projects(&mut list, self.store.custom_project_order()?);
+        Ok(list)
     }
     /// Creates (empty id) or renames a project.
     pub fn save_project(&self, p: Project) -> Result<Project> {
@@ -254,8 +256,17 @@ impl Core {
         }
         Ok(())
     }
+    /// Stores a hand-picked project order; from then on projects keep it instead of A-Z.
     pub fn reorder_projects(&self, ids: &[String]) -> Result<()> {
         self.store.reorder_projects(ids)
+    }
+    /// Whether projects were reordered by hand; false = listed A-Z.
+    pub fn custom_project_order(&self) -> Result<bool> {
+        self.store.custom_project_order()
+    }
+    /// Back to the A-Z project order.
+    pub fn reset_project_order(&self) -> Result<()> {
+        self.store.reset_project_order()
     }
 
     // -- saved queries / UI state / settings ---------------------------------------------------
@@ -294,8 +305,14 @@ impl Core {
 
     // -- connections ---------------------------------------------------------------------------
 
+    /// Connections of a project in display order (environment, then name, unless reordered by hand); "" = all.
     pub fn connections(&self, project_id: &str) -> Result<Vec<ConnectionConfig>> {
-        self.store.connections(project_id)
+        let mut list = self.store.connections(project_id)?;
+        if !project_id.is_empty() {
+            let custom = self.store.projects()?.iter().any(|p| p.id == project_id && p.custom_order);
+            crate::order::sort_connections(&mut list, custom);
+        }
+        Ok(list)
     }
     pub fn get_connection(&self, id: &str) -> Result<ConnectionConfig> {
         self.store.connection(id)
@@ -350,8 +367,13 @@ impl Core {
         }
         self.store.save_connection(cp)
     }
+    /// Stores a hand-picked connection order (moving the connections into `project_id`), which that project keeps.
     pub fn reorder_connections(&self, project_id: &str, ids: &[String]) -> Result<()> {
         self.store.reorder_connections(project_id, ids)
+    }
+    /// Back to the default connection order (environment, then name) for one project.
+    pub fn reset_connection_order(&self, project_id: &str) -> Result<()> {
+        self.store.reset_connection_order(project_id)
     }
     /// Tests an (unsaved) config: opens a connection (and SSH tunnel), pings, closes.
     /// Uses `cfg.password` when set, else the stored password of `cfg.id`.

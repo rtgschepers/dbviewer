@@ -20,6 +20,8 @@ pub enum WsEvent {
 
 pub struct Workspace {
     pub projects: Vec<Project>,
+    /// Projects were reordered by hand (by the Go build): listed by sort_order instead of A-Z.
+    pub custom_project_order: bool,
     pub project_id: String,
     pub connections: Vec<ConnectionConfig>,
     pub statuses: HashMap<String, ConnectionStatus>,
@@ -43,6 +45,7 @@ pub fn init(cx: &mut App) {
     let ws = cx.new(|cx| {
         let mut ws = Workspace {
             projects: Vec::new(),
+            custom_project_order: false,
             project_id: preferred,
             connections: Vec::new(),
             statuses: HashMap::new(),
@@ -100,12 +103,13 @@ impl Workspace {
 
     /// Loads the projects, then the current project.
     pub fn load(&mut self, cx: &mut Context<Self>) {
-        let task = state::call(cx, |core| core.projects());
+        let task = state::call(cx, |core| Ok((core.projects()?, core.custom_project_order().unwrap_or(false))));
         cx.spawn(async move |this, cx| {
             let res = task.await;
             this.update(cx, |this, cx| match res {
-                Ok(projects) => {
+                Ok((projects, custom)) => {
                     this.projects = projects;
+                    this.custom_project_order = custom;
                     if !this.projects.iter().any(|p| p.id == this.project_id) {
                         this.project_id = this.projects.first().map(|p| p.id.clone()).unwrap_or_default();
                     }
@@ -169,11 +173,12 @@ impl Workspace {
     }
 
     pub fn reload_projects(&mut self, cx: &mut Context<Self>) {
-        let task = state::call(cx, |core| core.projects());
+        let task = state::call(cx, |core| Ok((core.projects()?, core.custom_project_order().unwrap_or(false))));
         cx.spawn(async move |this, cx| {
-            if let Ok(projects) = task.await {
+            if let Ok((projects, custom)) = task.await {
                 this.update(cx, |this, cx| {
                     this.projects = projects;
+                    this.custom_project_order = custom;
                     cx.emit(WsEvent::Changed);
                     cx.notify();
                 })
@@ -269,6 +274,10 @@ impl Workspace {
         if sorted.len() == self.connections.len() {
             self.connections = sorted;
         }
+        // the store now keeps this order for the project instead of environment, then name
+        if let Some(p) = self.projects.iter_mut().find(|p| p.id == self.project_id) {
+            p.custom_order = true;
+        }
         cx.emit(WsEvent::Changed);
         cx.notify();
         let pid = self.project_id.clone();
@@ -277,6 +286,40 @@ impl Workspace {
             if let Err(e) = task.await {
                 eprintln!("dbviewer: reorder failed: {e}");
             }
+        })
+        .detach();
+    }
+
+    /// Drops the hand-made connection order so the project lists by environment, then name.
+    pub fn reset_connection_order(&mut self, cx: &mut Context<Self>) {
+        let pid = self.project_id.clone();
+        let task = state::call(cx, move |core| core.reset_connection_order(&pid));
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            this.update(cx, |this, cx| match res {
+                Ok(()) => {
+                    if let Some(p) = this.projects.iter_mut().find(|p| p.id == this.project_id) {
+                        p.custom_order = false;
+                    }
+                    this.reload(cx);
+                }
+                Err(e) => eprintln!("dbviewer: reset order failed: {e}"),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Drops the hand-made project order so projects list A-Z.
+    pub fn reset_project_order(&mut self, cx: &mut Context<Self>) {
+        let task = state::call(cx, |core| core.reset_project_order());
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            this.update(cx, |this, cx| match res {
+                Ok(()) => this.reload_projects(cx),
+                Err(e) => eprintln!("dbviewer: reset order failed: {e}"),
+            })
+            .ok();
         })
         .detach();
     }

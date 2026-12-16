@@ -1209,6 +1209,7 @@ dependencies = [
  "postgres",
  "postgres-native-tls",
  "rusqlite",
+ "security-framework",
  "serde",
  "serde_json",
  "sqlformat",

@@ -1,11 +1,12 @@
 //! App state: projects, connections, history, saved queries and UI state in
-//! `state.sqlite`, connection secrets in `secrets.json` (0600). Same files and schema as the Go
-//! version of DB Viewer.
+//! `state.sqlite`, connection secrets in `secrets.json` (0600) or, in macOS release builds, the
+//! Keychain (see `secrets.rs`). Same files and schema as the Go version of DB Viewer.
 use crate::error::{ErrorCode, Result};
 use crate::model::*;
+use crate::secrets::SecretStore;
 use crate::util::{err, internal, invalid, new_id, not_found, now_rfc3339};
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -68,7 +69,7 @@ fn migrate(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn secret_key(conn_id: &str, kind: &str) -> String {
+pub(crate) fn secret_key(conn_id: &str, kind: &str) -> String {
     format!("conn:{conn_id}:{kind}")
 }
 
@@ -76,12 +77,12 @@ fn secret_key(conn_id: &str, kind: &str) -> String {
 // Secrets file
 
 pub(crate) struct Secrets {
-    path: PathBuf,
-    mu: Mutex<()>,
+    pub(crate) path: PathBuf,
+    pub(crate) mu: Mutex<()>,
 }
 
 impl Secrets {
-    fn new(dir: &Path) -> Secrets {
+    pub(crate) fn new(dir: &Path) -> Secrets {
         Secrets { path: dir.join("secrets.json"), mu: Mutex::new(()) }
     }
 
@@ -95,7 +96,7 @@ impl Secrets {
     }
 
     /// Atomic write: temp file (0600) in the same dir, fsync, rename.
-    fn save(&self, m: &BTreeMap<String, String>) -> Result<()> {
+    pub(crate) fn save(&self, m: &BTreeMap<String, String>) -> Result<()> {
         use std::io::Write;
         let b = serde_json::to_vec_pretty(m).map_err(|e| internal(e.to_string()))?;
         let dir = self.path.parent().unwrap_or(Path::new("."));
@@ -117,26 +118,32 @@ impl Secrets {
         }
         res.map_err(Into::into)
     }
+}
 
-    pub(crate) fn get(&self, key: &str) -> Result<Option<String>> {
+impl SecretStore for Secrets {
+    fn get(&self, key: &str) -> Result<Option<String>> {
         let _g = self.mu.lock().unwrap();
         Ok(self.load()?.get(key).cloned())
     }
 
-    pub(crate) fn set(&self, key: &str, value: &str) -> Result<()> {
+    fn set(&self, key: &str, value: &str) -> Result<()> {
         let _g = self.mu.lock().unwrap();
         let mut m = self.load()?;
         m.insert(key.to_string(), value.to_string());
         self.save(&m)
     }
 
-    pub(crate) fn delete(&self, key: &str) -> Result<()> {
+    fn delete(&self, key: &str) -> Result<()> {
         let _g = self.mu.lock().unwrap();
         let mut m = self.load()?;
         if m.remove(key).is_none() {
             return Ok(());
         }
         self.save(&m)
+    }
+
+    fn keys(&self) -> Result<Vec<String>> {
+        Ok(self.all()?.into_keys().collect())
     }
 
     fn all(&self) -> Result<BTreeMap<String, String>> {
@@ -150,7 +157,7 @@ impl Secrets {
 
 pub(crate) struct Store {
     db: Mutex<Connection>,
-    pub(crate) secrets: Secrets,
+    pub(crate) secrets: Box<dyn SecretStore>,
 }
 
 /// Parses a stored config JSON leniently (nulls, Go-era aliases).
@@ -273,7 +280,7 @@ impl Store {
         let _: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
         db.execute_batch(SCHEMA_SQL)?;
         migrate(&db)?;
-        let s = Store { db: Mutex::new(db), secrets: Secrets::new(dir) };
+        let s = Store { db: Mutex::new(db), secrets: crate::secrets::open(dir) };
         s.ensure_default_project()?;
         Ok(s)
     }
@@ -371,16 +378,20 @@ impl Store {
 
     // -- connections -----------------------------------------------------------------------
 
-    /// Makes the has* flags reflect what is really in the secrets file. Returns whether
+    /// Makes the has* flags reflect what is really in the secret store. Returns whether
     /// anything changed.
-    fn sync_secret_flags(c: &mut ConnectionConfig, secrets: &BTreeMap<String, String>) -> bool {
-        let has = |k: &str| secrets.contains_key(&secret_key(&c.id, k));
+    fn sync_secret_flags(c: &mut ConnectionConfig, keys: &HashSet<String>) -> bool {
+        let has = |k: &str| keys.contains(&secret_key(&c.id, k));
         let (pw, sp, kp) = (has(SECRET_PASSWORD), has(SECRET_SSH_PASSWORD), has(SECRET_SSH_PASSPHRASE));
         let changed = c.has_password != pw || c.ssh.has_password != sp || c.ssh.has_key_passphrase != kp;
         c.has_password = pw;
         c.ssh.has_password = sp;
         c.ssh.has_key_passphrase = kp;
         changed
+    }
+
+    fn secret_keys(&self) -> Result<HashSet<String>> {
+        Ok(self.secrets.keys()?.into_iter().collect())
     }
 
     fn store_flags(db: &Connection, c: &ConnectionConfig) {
@@ -416,9 +427,10 @@ impl Store {
                 out.push(c);
             }
         }
-        if let Ok(secrets) = self.secrets.all() {
+        // keys() fails until the Keychain blob was read; the stored flags stand in until then
+        if let Ok(keys) = self.secret_keys() {
             for c in &mut out {
-                if Self::sync_secret_flags(c, &secrets) {
+                if Self::sync_secret_flags(c, &keys) {
                     Self::store_flags(&db, c);
                 }
             }
@@ -437,8 +449,8 @@ impl Store {
             return Err(not_found(format!("connection {id} not found")));
         };
         let mut c = row_to_config(raw, so, ca, ua)?;
-        if let Ok(secrets) = self.secrets.all() {
-            if Self::sync_secret_flags(&mut c, &secrets) {
+        if let Ok(keys) = self.secret_keys() {
+            if Self::sync_secret_flags(&mut c, &keys) {
                 Self::store_flags(&db, &c);
             }
         }

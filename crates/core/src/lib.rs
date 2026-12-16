@@ -18,6 +18,7 @@ pub use error::{Error, ErrorCode, Result};
 pub use model::*;
 mod util;
 mod store;
+mod secrets;
 mod order;
 mod sqltok;
 mod driver;

@@ -13,7 +13,8 @@ actions!(
         Zoom,
         // shell
         OpenPalette,
-        NewConsole,
+        NewTerminal,
+        NewChat,
         NewConnection,
         ImportEnv,
         CloseTab,
@@ -51,7 +52,8 @@ actions!(
 /// All app shortcuts as (group, keys, description), for the shortcuts dialog.
 pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("General", "⌘K", "Jump to table, column, connection or command"),
-    ("General", "⌘T", "New console for the active connection"),
+    ("General", "⌘T", "New terminal for the active connection"),
+    ("General", "⌘J", "New chat for the active connection"),
     ("General", "⌘N", "New connection"),
     ("General", "⌘W", "Close tab"),
     ("General", "⌘1 … ⌘9", "Go to tab 1 … 9 (⌘9: last)"),
@@ -77,11 +79,17 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("Table data", "⌘Z / ⇧⌘Z", "Undo / redo a staged change"),
     ("Table data", "⌘R / F5", "Refresh"),
     ("Table data", "⌘C / ⇧⌘C", "Copy / copy with headers"),
-    ("Console", "↵", "Send (single-line prompt or SQL)"),
-    ("Console", "⌘↵", "Always send"),
-    ("Console", "⇧↵", "New line"),
-    ("Console", "↑ (empty composer)", "Recall the previous entry"),
-    ("Console", "⌘.", "Cancel the running query"),
+    ("Terminal", "⌘↵", "Run statement at cursor or selection"),
+    ("Terminal", "⇧⌘↵", "Run all"),
+    ("Terminal", "⌘.", "Cancel query"),
+    ("Terminal", "⌘S", "Save query"),
+    ("Chat", "↵", "Send"),
+    ("Chat", "⇧↵", "New line"),
+    ("Chat", "⌘↵ (empty composer)", "Run the latest AI query"),
+    ("Chat", "↑ (empty composer)", "Previous question"),
+    ("Chat", "⌘.", "Stop"),
+    ("Chat", "⌘L", "Focus input"),
+    ("Chat", "⌘K", "Clear chat"),
 ];
 
 pub fn init(cx: &mut App) {
@@ -92,7 +100,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-m", Minimize, None),
         KeyBinding::new("cmd-k", OpenPalette, None),
         KeyBinding::new("cmd-p", OpenPalette, None),
-        KeyBinding::new("cmd-t", NewConsole, None),
+        KeyBinding::new("cmd-t", NewTerminal, None),
+        KeyBinding::new("cmd-j", NewChat, None),
         KeyBinding::new("cmd-n", NewConnection, Some("DbApp")),
         KeyBinding::new("cmd-w", CloseTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
@@ -179,7 +188,8 @@ fn set_menus(cx: &mut App) {
         Menu::new("File").items([
             MenuItem::action("New Connection…", NewConnection),
             MenuItem::action("Import .env File…", ImportEnv),
-            MenuItem::action("New Console", NewConsole),
+            MenuItem::action("New Terminal", NewTerminal),
+            MenuItem::action("New Chat", NewChat),
             MenuItem::action("New Project…", NewProject),
             MenuItem::separator(),
             MenuItem::action("Go to…", OpenPalette),

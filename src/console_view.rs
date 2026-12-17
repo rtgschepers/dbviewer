@@ -1,26 +1,21 @@
-//! Console tab = a thread with the database (Delta-style agent thread). Type SQL and it runs, or
-//! ask in plain words and the AI writes (and, when safe, runs) the SQL and answers.
+//! Chat tab: an AI thread with the database; hand-typed SQL belongs in `terminal_view.rs`.
 //! Model in `console_model.rs`, block rendering in `console_blocks.rs`. OWNER: data agent.
 use std::time::Instant;
 
-use dbviewer_core::{
-    AiAnswer, AiProvider, AiRequest, AiTask, ConnColor, Driver, ErrorCode, QueryRequest, QueryResult, SavedQuery, sqltext,
-};
+use dbviewer_core::{AiAnswer, AiProvider, AiRequest, AiTask, ConnColor, Driver, ErrorCode, QueryRequest, QueryResult, SavedQuery, sqltext};
 use gpui::*;
 use gpui_component::input::{EditorState, InputEvent};
-use gpui_component::WindowExt as _;
 
 use crate::console_model::*;
 use crate::data_ai;
 use crate::data_dialogs;
 use crate::data_sql::{self, SharedSqlContext};
 use crate::data_ui;
-use crate::grid::{DataGrid, GridEvent};
-use crate::shell_workspace::{self, WsEvent};
+use crate::sql_run::{self, SqlTab, TxState};
 use crate::state;
 use crate::views::ViewEvent;
 
-actions!(console_view, [ToggleMode, StopRunning, FocusComposer, ClearThread]);
+actions!(console_view, [StopRunning, FocusComposer, ClearThread]);
 
 pub(crate) const CONTEXT: &str = "ConsoleView";
 
@@ -33,7 +28,6 @@ fn ensure_keys(cx: &mut App) {
     }
     cx.set_global(KeysBound);
     cx.bind_keys([
-        KeyBinding::new("cmd-/", ToggleMode, Some(CONTEXT)),
         KeyBinding::new("cmd-.", StopRunning, Some(CONTEXT)),
         KeyBinding::new("cmd-l", FocusComposer, Some(CONTEXT)),
         KeyBinding::new("cmd-k", ClearThread, Some(CONTEXT)),
@@ -48,12 +42,12 @@ pub(crate) enum Running {
 pub(crate) const SLASH: [(&str, &str); 8] = [
     ("/explain", "Explain the last SQL (or the SQL after the command)"),
     ("/fix", "Fix the last failed query"),
-    ("/format", "Format the SQL in the composer (or the last SQL)"),
+    ("/format", "Format the last SQL in a terminal"),
     ("/convert", "Convert SQL from another dialect: /convert mysql …"),
-    ("/history", "Browse the query history of this connection"),
+    ("/history", "Open a past query in a terminal"),
     ("/save", "Save the last SQL as a saved query: /save name"),
     ("/clear", "Clear this thread"),
-    ("/help", "Show what the console can do"),
+    ("/help", "Show what the chat can do"),
 ];
 
 /// Claude models offered in the composer ("" = Claude's own default).
@@ -81,8 +75,6 @@ pub struct ConsoleView {
     pub(crate) list: ListState,
     pub(crate) composer: Entity<EditorState>,
     pub(crate) sql_ctx: SharedSqlContext,
-    pub(crate) mode_override: Option<bool>,
-    pub(crate) mode_sql: bool,
     pub(crate) composer_lines: usize,
     entries: Vec<String>,
     recall: Option<usize>,
@@ -94,8 +86,7 @@ pub struct ConsoleView {
     pub(crate) running: Option<Running>,
     pub(crate) status: Option<SharedString>,
     /// The thread's session is inside a transaction (from the last run's results).
-    pub(crate) tx_open: bool,
-    tx_idle: Option<Task<()>>,
+    pub(crate) tx: TxState,
     _subs: Vec<Subscription>,
 }
 
@@ -108,17 +99,13 @@ impl Focusable for ConsoleView {
 }
 
 impl ConsoleView {
-    #[allow(dead_code)]
-    pub fn new(conn_id: String, schema: String, sql: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with_id(uuid::Uuid::new_v4().to_string(), conn_id, schema, sql, window, cx)
-    }
-
     /// A thread persisted under `tab_id` (ui_state `rs:thread:<conn>:<tab_id>`): restores its
-    /// blocks when one was saved, else starts a fresh thread with that id (SQL prefilled).
-    pub fn with_id(tab_id: String, conn_id: String, schema: String, sql: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// blocks when one was saved, else starts a fresh thread with that id.
+    pub fn with_id(tab_id: String, conn_id: String, schema: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let thread_id = tab_id;
         ensure_keys(cx);
-        let sql_ctx = data_sql::new_context(Driver::Postgres, true, true);
+        // prose composer: only `@table` mentions complete
+        let sql_ctx = data_sql::new_context(Driver::Postgres, false, true);
         let composer = cx.new(|cx| {
             let mut st = EditorState::new(window, cx)
                 .language("sql")
@@ -129,24 +116,12 @@ impl ConsoleView {
                 .searchable(false)
                 .submit_on_enter(true)
                 .active_line_only_when_focused(true)
-                .placeholder("Ask anything, or type SQL…   @ mentions a table · / for commands");
+                .placeholder("Ask anything…   @ mentions a table · / for commands");
             st.lsp_mut().completion_provider = Some(std::rc::Rc::new(data_sql::SqlCompletion { ctx: sql_ctx.clone() }));
-            // starts in AI mode (`mode_sql: false`): plain text until SQL is detected
             st.set_highlighter("text", cx);
             st
         });
-        let subs = vec![
-            cx.subscribe_in(&composer, window, Self::on_composer_event),
-            // a reconnect, database switch or disconnect closes the session; "connecting" alone does not
-            cx.subscribe(&shell_workspace::ws(cx), |this: &mut Self, ws, ev: &WsEvent, cx| {
-                if let WsEvent::StatusChanged(id) = ev
-                    && *id == this.conn_id
-                    && !ws.read(cx).is_connecting(id)
-                {
-                    this.set_tx_open(false, cx);
-                }
-            }),
-        ];
+        let subs = vec![cx.subscribe_in(&composer, window, Self::on_composer_event), sql_run::watch_session(thread_id.clone(), cx)];
         let provider = AiProvider::Claude;
         let model = data_ai::default_model(provider, cx);
         let list = ListState::new(0, ListAlignment::Top, px(1200.));
@@ -161,15 +136,13 @@ impl ConsoleView {
             color: ConnColor::None,
             read_only: false,
             project_id: String::new(),
-            title: "Console".into(),
+            title: "Chat".into(),
             titled: false,
             blocks: Vec::new(),
             next_id: 1,
             list,
             composer,
             sql_ctx,
-            mode_override: None,
-            mode_sql: false,
             composer_lines: 1,
             entries: Vec::new(),
             recall: None,
@@ -179,14 +152,9 @@ impl ConsoleView {
             schemas: Vec::new(),
             running: None,
             status: None,
-            tx_open: false,
-            tx_idle: None,
+            tx: TxState::default(),
             _subs: subs,
         };
-        if let Some(sql) = sql {
-            this.composer.update(cx, |s, cx| s.set_value(sql, window, cx));
-        }
-        this.update_mode(cx);
         this.init(window, cx);
         this
     }
@@ -195,29 +163,15 @@ impl ConsoleView {
         let conn = self.conn_id.clone();
         let key = thread_key(&self.conn_id, &self.thread_id);
         data_sql::load_index(&self.sql_ctx, self.conn_id.clone(), self.schema.clone(), cx);
-        // a project switch keeps the session, so a reopened tab may still hold a transaction
-        let session = self.thread_id.clone();
-        let tx = state::run(cx, move |core| core.session_in_transaction(&session));
-        cx.spawn(async move |this, cx| {
-            let open = tx.await;
-            this.update(cx, |this, cx| {
-                if open && this.running.is_none() {
-                    this.set_tx_open(true, cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
         let task = state::run(cx, move |core| {
             let cfg = core.get_connection(&conn).ok();
             let driver = core.driver_of(&conn).unwrap_or_default();
             let doc: Option<ThreadDoc> = data_ui::load_ui_json(core, &key);
             let schemas: Vec<String> = core.schemas(&conn).map(|v| v.into_iter().filter(|s| !s.is_system).map(|s| s.name).collect()).unwrap_or_default();
-            let entries: Vec<String> = core.history(&conn, "", 50).map(|h| h.into_iter().map(|h| h.sql).collect()).unwrap_or_default();
-            (cfg, driver, doc, schemas, entries)
+            (cfg, driver, doc, schemas)
         });
         cx.spawn_in(window, async move |this, cx| {
-            let (cfg, driver, doc, schemas, entries) = task.await;
+            let (cfg, driver, doc, schemas) = task.await;
             this.update(cx, |this, cx| {
                 if let Some(cfg) = cfg {
                     this.conn_name = cfg.name;
@@ -228,8 +182,6 @@ impl ConsoleView {
                 this.driver = driver;
                 this.sql_ctx.borrow_mut().driver = driver;
                 this.schemas = schemas;
-                // Oldest first, so ↑ recalls the newest.
-                this.entries = entries.into_iter().rev().collect();
                 if let Some(doc) = doc {
                     this.restore_doc(doc);
                 }
@@ -262,7 +214,7 @@ impl ConsoleView {
                         }
                         this.update_in(cx, |this, window, cx| {
                             this.composer.update(cx, |s, cx| s.set_value(entry.clone(), window, cx));
-                            this.update_mode(cx);
+                            this.update_composer(cx);
                             this.send(window, cx);
                         })
                         .ok();
@@ -329,7 +281,7 @@ impl ConsoleView {
                     cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
                     this.update_in(cx, |this, window, cx| {
                         this.composer.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
-                        this.update_mode(cx);
+                        this.update_composer(cx);
                         cx.notify();
                     })
                     .ok();
@@ -376,6 +328,14 @@ impl ConsoleView {
             self.next_id += 1;
             blocks.push(restore_block(id, b));
         }
+        // ↑ recalls the thread's earlier prompts, oldest first
+        let prompts = blocks.iter().filter_map(|b| match &b.kind {
+            BlockKind::Prompt(t) => Some(t.clone()),
+            _ => None,
+        });
+        let mut entries: Vec<String> = prompts.collect();
+        entries.append(&mut self.entries);
+        self.entries = entries;
         // blocks sent while the saved thread was loading stay (after it); their runs still
         // find them by id (restored ids are new, above theirs)
         blocks.append(&mut self.blocks);
@@ -529,11 +489,7 @@ impl ConsoleView {
     fn on_composer_event(&mut self, _: &Entity<EditorState>, ev: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
             InputEvent::Change => {
-                // clearing the composer drops a ⌘/ override (but ⌘/ on an empty one sticks)
-                if self.composer_text(cx).trim().is_empty() {
-                    self.mode_override = None;
-                }
-                self.update_mode(cx);
+                self.update_composer(cx);
                 cx.notify();
             }
             InputEvent::PressEnter { secondary, .. } => {
@@ -551,46 +507,16 @@ impl ConsoleView {
         self.composer.read(cx).value().to_string()
     }
 
-    fn update_mode(&mut self, cx: &mut Context<Self>) {
-        let text = self.composer_text(cx);
-        let auto = composer_is_sql(&text) || sqltext::parses_as_sql(self.driver, &text);
-        let sql = self.mode_override.unwrap_or(auto);
-        let lines = text.split('\n').count().clamp(1, 14);
-        let multi = text.contains('\n');
-        // completions: in SQL mode, and while the first word could still start a statement
-        // ("sel" → SELECT); not for prose ("how many…")
-        self.sql_ctx.borrow_mut().sql = sql || could_start_sql(&text);
-        if sql != self.mode_sql {
-            self.mode_sql = sql;
-            self.composer.update(cx, |s, cx| s.set_highlighter(if sql { "sql" } else { "text" }, cx));
-        }
-        self.composer_lines = lines;
-        self.composer.update(cx, |s, cx| s.set_submit_on_enter(!multi, cx));
+    fn update_composer(&mut self, cx: &mut Context<Self>) {
+        self.composer_lines = self.composer_text(cx).split('\n').count().clamp(1, 14);
     }
 
-    /// What ↵ does: valid SQL (for this connection's dialect) runs as typed, everything else —
-    /// questions, prose, SQL with a typo — is sent to the AI. ⌘/ forces the other way.
-    pub(crate) fn will_run_sql(&self, text: &str) -> bool {
-        let t = text.trim();
-        if t.starts_with('/') {
-            return false;
-        }
-        self.mode_override.unwrap_or_else(|| sqltext::parses_as_sql(self.driver, t))
-    }
-
-    pub(crate) fn toggle_mode(&mut self, cx: &mut Context<Self>) {
-        self.mode_override = Some(!self.mode_sql);
-        self.update_mode(cx);
-        cx.notify();
-    }
-
-    pub(crate) fn set_composer(&mut self, text: String, sql: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn set_composer(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.composer.update(cx, |s, cx| {
             s.set_value(text, window, cx);
             s.focus(window, cx);
         });
-        self.mode_override = sql;
-        self.update_mode(cx);
+        self.update_composer(cx);
         cx.notify();
     }
 
@@ -618,8 +544,7 @@ impl ConsoleView {
             let len = value.len();
             s.set_selected_range(len..len, cx);
         });
-        self.mode_override = None;
-        self.update_mode(cx);
+        self.update_composer(cx);
         cx.notify();
         true
     }
@@ -633,22 +558,10 @@ impl ConsoleView {
         self.entries.retain(|e| *e != text);
         self.entries.push(text.clone());
         self.recall = None;
-        let sql_mode = self.will_run_sql(&text);
         self.composer.update(cx, |s, cx| s.set_value("", window, cx));
-        self.mode_override = None;
-        self.update_mode(cx);
+        self.update_composer(cx);
         if text.starts_with('/') {
             self.slash(&text, window, cx);
-        } else if sql_mode {
-            if !self.titled {
-                let t = sqltext::split_statements(self.driver, &text).first().map(|s| {
-                    if s.table.is_empty() { s.kind.to_uppercase() } else { format!("{} {}", s.kind.to_uppercase(), s.table) }
-                });
-                if let Some(t) = t.filter(|t| !t.trim().is_empty()) {
-                    self.set_title(t.into(), cx);
-                }
-            }
-            self.run_sql(text, Origin::User, window, cx);
         } else {
             self.ask(text, window, cx);
         }
@@ -685,9 +598,9 @@ impl ConsoleView {
             }
             "/format" => {
                 let sql = if rest.is_empty() { self.last_sql() } else { Some(rest.to_string()) };
-                if let Some(sql) = sql {
-                    let f = sqltext::format_sql(&sql);
-                    self.set_composer(f, Some(true), window, cx);
+                match sql {
+                    Some(sql) => self.open_in_terminal(sqltext::format_sql(&sql), cx),
+                    None => self.note("No SQL to format yet.", true, cx),
                 }
             }
             "/convert" => {
@@ -704,8 +617,8 @@ impl ConsoleView {
             "/save" => self.save_query(rest.to_string(), cx),
             "/clear" => self.clear(cx),
             "/help" | "/?" => {
-                let mut s = String::from("**Type SQL** and press ↵ to run it, or **ask in plain words** and the AI writes and runs the SQL for you.\n\n");
-                s.push_str("- `@table` pins a table into the AI's context\n- ↑ recalls earlier entries · ⌘/ flips SQL/Ask · ⌘. stops · ⇧↵ new line\n\n");
+                let mut s = String::from("**Ask in plain words** and the AI writes and runs the SQL. To write SQL yourself, open a terminal (⌘T).\n\n");
+                s.push_str("- `@table` pins a table into the AI's context\n- ↑ recalls earlier questions · ⌘. stops · ⇧↵ new line\n\n");
                 for (c, d) in SLASH {
                     s.push_str(&format!("- `{c}` — {d}\n"));
                 }
@@ -743,15 +656,16 @@ impl ConsoleView {
         .detach();
     }
 
+    /// A picked query opens in a terminal: the chat composer only talks to the AI.
     fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let conn = self.conn_id.clone();
-        let task = state::run(cx, move |core| core.history(&conn, "", 200));
         let weak = cx.entity().downgrade();
-        cx.spawn_in(window, async move |_, cx| {
-            let Ok(items) = task.await else { return };
-            cx.update(|window, cx| crate::console_blocks::open_history_dialog(items, weak, window, cx)).ok();
-        })
-        .detach();
+        sql_run::open_history(self.conn_id.clone(), window, cx, move |sql, _, cx| {
+            weak.update(cx, |this, cx| this.open_in_terminal(sql, cx)).ok();
+        });
+    }
+
+    pub(crate) fn open_in_terminal(&mut self, sql: String, cx: &mut Context<Self>) {
+        cx.emit(ViewEvent::OpenTerminal { conn_id: self.conn_id.clone(), schema: self.schema.clone(), sql: Some(sql) });
     }
 
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
@@ -780,7 +694,7 @@ impl ConsoleView {
     /// Runs SQL in a new block (confirming risky writes first). Returns nothing: the block is
     /// pushed when the run starts.
     pub(crate) fn run_sql(&mut self, sql: String, origin: Origin, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(msg) = self.risk_message(&sql) {
+        if let Some(msg) = sql_run::risk_message(self.driver, self.color, &self.conn_name, &sql) {
             let weak = cx.entity().downgrade();
             let sql2 = sql.clone();
             data_dialogs::confirm_sql("Run this statement?", msg, sql, true, window, cx, move |window, cx| {
@@ -824,9 +738,7 @@ impl ConsoleView {
             max_rows: 1000,
             session_id: self.thread_id.clone(),
         };
-        let ddl = sqltext::split_statements(self.driver, &sql)
-            .iter()
-            .any(|s| matches!(s.kind.as_str(), "create" | "alter" | "drop" | "rename" | "truncate" | "comment"));
+        let ddl = sql_run::is_ddl(self.driver, &sql);
         let task = state::run(cx, move |core| if explain { core.explain(&req).map(|r| vec![r]) } else { core.run_query(&req) });
         cx.emit(ViewEvent::TitleChanged);
         cx.spawn_in(window, async move |this, cx| {
@@ -835,54 +747,6 @@ impl ConsoleView {
         })
         .detach();
         cx.notify();
-    }
-
-    fn set_tx_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.tx_open = open;
-        // the core drops a session after 30 idle minutes, which rolls the transaction back
-        self.tx_idle = open.then(|| {
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(std::time::Duration::from_secs(30 * 60)).await;
-                this.update(cx, |this, cx| this.set_tx_open(false, cx)).ok();
-            })
-        });
-        cx.notify();
-    }
-
-    /// Wraps query results in entries (grids for result sets) and subscribes to the grids.
-    fn make_entries(&mut self, results: Vec<QueryResult>, window: &mut Window, cx: &mut Context<Self>) -> Vec<ResultEntry> {
-        let driver = self.driver;
-        let conn = self.conn_id.clone();
-        let mut out = Vec::new();
-        for r in results {
-            let (grid, sub) = if r.has_result_set && r.error.is_empty() {
-                let g = cx.new(DataGrid::new);
-                let (cols, rows, source) = (r.columns.clone(), r.rows.clone(), r.source.clone());
-                g.update(cx, |g, cx| {
-                    g.set_source(source, driver);
-                    g.set_console_conn(Some(conn.clone()), driver);
-                    g.set_client_sort(true);
-                    g.set_compact_find(true);
-                    g.set_result(&cols, rows, false, cx);
-                    g.set_editable(false, cx);
-                });
-                let sub = cx.subscribe_in(&g, window, |this, grid, ev: &GridEvent, _window, cx| match ev {
-                    GridEvent::Navigate { table, where_clause } => {
-                        cx.emit(ViewEvent::OpenTableFiltered { table: table.clone(), where_clause: where_clause.clone(), order_by: String::new() })
-                    }
-                    GridEvent::SelectionChanged => {
-                        this.status = grid.read(cx).stats().text();
-                        cx.emit(ViewEvent::TitleChanged);
-                    }
-                    _ => {}
-                });
-                (Some(g), Some(sub))
-            } else {
-                (None, None)
-            };
-            out.push(ResultEntry { result: r, grid, _sub: sub });
-        }
-        out
     }
 
     fn sql_finished(&mut self, id: BlockId, res: dbviewer_core::Result<Vec<QueryResult>>, ddl: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -894,7 +758,7 @@ impl ConsoleView {
         if let Ok(results) = &res
             && !explain
         {
-            self.set_tx_open(results.last().is_some_and(|r| r.in_transaction), cx);
+            sql_run::set_tx_open(self, results.last().is_some_and(|r| r.in_transaction), cx);
         }
         let (state, error, results) = match res {
             Ok(results) => {
@@ -904,7 +768,7 @@ impl ConsoleView {
             Err(e) if e.code == ErrorCode::Canceled => (RunState::Canceled, "Canceled".to_string(), Vec::new()),
             Err(e) => (RunState::Error, e.message, Vec::new()),
         };
-        let entries = self.make_entries(results, window, cx);
+        let entries = sql_run::make_entries(results, &self.conn_id, self.driver, true, window, cx);
         let is_ai = matches!(self.blocks.iter().find(|b| b.id == id).map(|b| &b.kind), Some(BlockKind::Ai(_)));
         if is_ai {
             if let Some(a) = self.ai_mut(id) {
@@ -954,9 +818,7 @@ impl ConsoleView {
         }
         self.running = Some(Running::Sql { block: ai, query_id: query_id.clone() });
         let req = QueryRequest { conn_id: self.conn_id.clone(), query_id, sql: sql.clone(), schema: self.schema.clone(), max_rows: 1000, session_id: self.thread_id.clone() };
-        let ddl = sqltext::split_statements(self.driver, &sql)
-            .iter()
-            .any(|s| matches!(s.kind.as_str(), "create" | "alter" | "drop" | "rename" | "truncate" | "comment"));
+        let ddl = sql_run::is_ddl(self.driver, &sql);
         let task = state::call(cx, move |core| core.run_query(&req));
         cx.emit(ViewEvent::TitleChanged);
         cx.spawn_in(window, async move |this, cx| {
@@ -981,7 +843,7 @@ impl ConsoleView {
         }
         let (id, sql) = (b.id, a.sql.clone());
         if !sqltext::reads_only(self.driver, &sql) {
-            let msg = self.risk_message(&sql).unwrap_or_else(|| "This query changes data (or is not a plain read). Run it?".into());
+            let msg = sql_run::risk_message(self.driver, self.color, &self.conn_name, &sql).unwrap_or_else(|| "This query changes data (or is not a plain read). Run it?".into());
             let weak = cx.entity().downgrade();
             data_dialogs::confirm_sql("Run this statement?", msg, sql, true, window, cx, move |window, cx| {
                 weak.update(cx, |this, cx| this.run_in_ai(id, window, cx)).ok();
@@ -996,7 +858,7 @@ impl ConsoleView {
     fn ask(&mut self, prompt: String, window: &mut Window, cx: &mut Context<Self>) {
         if !state::settings(cx).ai_enabled {
             self.push(BlockKind::Prompt(prompt));
-            self.note("AI features are turned off in Settings. Type SQL to run it.", true, cx);
+            self.note("AI is off in Settings. To run SQL, open a terminal (⌘T).", true, cx);
             return;
         }
         // push first: the title save (and start_ai's) then already holds the prompt
@@ -1182,52 +1044,22 @@ impl ConsoleView {
         self.save_thread(cx);
     }
 
-    /// Runs the SQL of an AI card inside the card (Run button), confirming risky writes.
     /// After a "needs a password" error: asks for the password, connects, then runs the block
-    /// again (`ai` = the AI card whose SQL failed, else the SQL text).
-    /// The failed attempt never reached the server (the password is needed to open the
-    /// connection at all), and the run after connecting goes through the usual confirmation.
+    /// again (`ai` = the AI card whose SQL failed, else the SQL text), with the usual confirmation.
     pub(crate) fn connect_and_retry(&mut self, ai: Option<BlockId>, sql: String, window: &mut Window, cx: &mut Context<Self>) {
-        let weak = cx.entity().downgrade();
-        let conn_id = self.conn_id.clone();
-        // Enter and the Connect button both submit the prompt: connect and run once
-        let fired = std::rc::Rc::new(std::cell::Cell::new(false));
-        crate::shell_dialogs::prompt_password(
-            window,
-            cx,
-            "Connect",
-            "Enter the database password (leave empty when it has none).",
-            move |pw, window, cx| {
-                if fired.replace(true) {
-                    return;
-                }
-                let conn_id = conn_id.clone();
-                let task = state::call(cx, move |core| core.connect(&conn_id, Some(pw)));
-                let weak = weak.clone();
-                let sql = sql.clone();
-                window
-                    .spawn(cx, async move |cx| {
-                        let res = task.await;
-                        cx.update(|window, cx| {
-                            weak.update(cx, |this, cx| match res {
-                                Ok(_) => match ai {
-                                    Some(ai) => this.run_generated(ai, window, cx),
-                                    None => this.run_sql(sql, Origin::User, window, cx),
-                                },
-                                Err(e) => this.note(e.message, true, cx),
-                            })
-                            .ok();
-                        })
-                        .ok();
-                    })
-                    .detach();
+        sql_run::connect_and_retry(self.conn_id.clone(), window, cx, move |this, res, window, cx| match res {
+            Ok(()) => match ai {
+                Some(ai) => this.run_generated(ai, window, cx),
+                None => this.run_sql(sql.clone(), Origin::User, window, cx),
             },
-        );
+            Err(e) => this.note(e, true, cx),
+        });
     }
 
+    /// Runs the SQL of an AI card inside the card (Run button), confirming risky writes.
     pub(crate) fn run_generated(&mut self, ai: BlockId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sql) = self.ai_mut(ai).map(|a| a.sql.clone()).filter(|s| !s.is_empty()) else { return };
-        if let Some(msg) = self.risk_message(&sql) {
+        if let Some(msg) = sql_run::risk_message(self.driver, self.color, &self.conn_name, &sql) {
             let weak = cx.entity().downgrade();
             data_dialogs::confirm_sql("Run this statement?", msg, sql, true, window, cx, move |window, cx| {
                 weak.update(cx, |this, cx| this.run_in_ai(ai, window, cx)).ok();
@@ -1237,21 +1069,6 @@ impl ConsoleView {
         self.run_in_ai(ai, window, cx);
     }
 
-    /// Why a statement needs confirmation (writes on red connections, UPDATE/DELETE without WHERE).
-    fn risk_message(&self, sql: &str) -> Option<String> {
-        let stmts = sqltext::split_statements(self.driver, sql);
-        let writes = stmts.iter().any(|s| s.writes);
-        let no_where: Vec<_> = stmts.iter().filter(|s| s.no_where).map(|s| s.kind.to_uppercase()).collect();
-        let red = self.color == ConnColor::Red;
-        if !no_where.is_empty() {
-            Some(format!("{} without WHERE changes every row of the table.{}", no_where.join(" / "), if red { " This is a production connection." } else { "" }))
-        } else if writes && red {
-            Some(format!("This writes to “{}”, a production (red) connection.", self.conn_name))
-        } else {
-            None
-        }
-    }
-
     pub(crate) fn set_model(&mut self, model: String, cx: &mut Context<Self>) {
         self.provider = AiProvider::Claude;
         self.model = model;
@@ -1259,7 +1076,7 @@ impl ConsoleView {
         cx.notify();
     }
 
-    /// Thinking effort for this thread; also the default for new consoles.
+    /// Thinking effort for this thread; also the default for new chats.
     pub(crate) fn set_effort(&mut self, effort: String, cx: &mut Context<Self>) {
         self.effort = effort.clone();
         state::update_settings(cx, move |s| s.ai_effort = effort);
@@ -1278,8 +1095,6 @@ impl ConsoleView {
         cx.notify();
     }
 
-    /// "Open in tab": a plain single-table SELECT opens the table (with its WHERE / ORDER BY);
-    /// anything else opens the result full-tab.
     /// Result `ix` of a SQL block or AI card, with the statement that produced it.
     fn result_at(&self, block: BlockId, ix: usize) -> Option<(&ResultEntry, String)> {
         let b = self.blocks.iter().find(|b| b.id == block)?;
@@ -1294,37 +1109,20 @@ impl ConsoleView {
     }
 
     pub(crate) fn open_result(&mut self, block: BlockId, ix: usize, cx: &mut Context<Self>) {
-        let Some((result, sql)) = self.result_at(block, ix).map(|(r, sql)| (r.result.clone(), sql)) else { return };
-        if let Some((table, schema, where_clause, order_by)) = simple_select(&sql) {
-            let schema = if schema.is_empty() { result.source.as_ref().map(|t| t.schema.clone()).unwrap_or_else(|| self.schema.clone()) } else { schema };
-            let table = dbviewer_core::TableRef { conn_id: self.conn_id.clone(), schema, table };
-            cx.emit(ViewEvent::OpenTableFiltered { table, where_clause, order_by });
-            return;
-        }
-        cx.emit(ViewEvent::OpenResult { conn_id: self.conn_id.clone(), schema: self.schema.clone(), sql, result: Box::new(result) });
+        let Some(ev) = self.result_at(block, ix).map(|(r, sql)| sql_run::open_result_event(&self.conn_id, &self.schema, &r.result, sql)) else { return };
+        cx.emit(ev);
     }
 
     pub(crate) fn export_result(&mut self, block: BlockId, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((sql, cols)) = self.result_at(block, ix).map(|(r, sql)| (sql, r.result.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>())) else {
-            return;
-        };
-        data_dialogs::open_export_dialog(
-            data_dialogs::ExportSource { conn_id: self.conn_id.clone(), schema: self.schema.clone(), page: None, sql, columns: cols, name: "query".into() },
-            window,
-            cx,
-        );
+        if let Some((r, sql)) = self.result_at(block, ix) {
+            sql_run::export_result(&self.conn_id, &self.schema, sql, &r.result, window, cx);
+        }
     }
 
     pub(crate) fn copy_result(&mut self, block: BlockId, ix: usize, format: dbviewer_core::copy::CopyFormat, window: &mut Window, cx: &mut Context<Self>) {
-        let null = crate::grid::null_text(cx);
-        let Some((text, note)) = self.result_at(block, ix).map(|(r, _)| {
-            let cols: Vec<String> = r.result.columns.iter().map(|c| c.name.clone()).collect();
-            (dbviewer_core::copy::render(format, &cols, &r.result.rows, true, &null), crate::grid::copied_note(r.result.rows.iter().flatten()))
-        }) else {
-            return;
-        };
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        window.push_notification(note.unwrap_or_else(|| "Copied".into()), cx);
+        if let Some((r, _)) = self.result_at(block, ix) {
+            sql_run::copy_result(&r.result, format, window, cx);
+        }
     }
 
     pub(crate) fn toggle_activity(&mut self, id: BlockId, cx: &mut Context<Self>) {
@@ -1343,81 +1141,33 @@ impl ConsoleView {
 
 }
 
-/// Whether composer text is SQL. A lone SQL keyword counts while typing; statements starting
-/// with an unambiguous keyword count; otherwise `sqltext::looks_like_sql` decides.
-/// The composer is empty or holds one word that is the start of a SQL keyword ("se", "sel").
-fn could_start_sql(text: &str) -> bool {
-    let t = text.trim();
-    if t.is_empty() {
-        return true;
-    }
-    if t.contains(char::is_whitespace) || !t.chars().all(|c| c.is_ascii_alphabetic()) {
-        return false;
-    }
-    let w = t.to_ascii_lowercase();
-    sqltext::keywords(Driver::Postgres).iter().chain(sqltext::keywords(Driver::Mysql)).any(|k| k.to_ascii_lowercase().starts_with(&w))
-}
-
-pub(crate) fn composer_is_sql(text: &str) -> bool {
-    let t = text.trim_start();
-    if t.is_empty() || t.starts_with('/') {
-        return false;
-    }
-    const STRONG: [&str; 11] = ["select", "with", "insert", "update", "delete", "pragma", "explain", "alter", "drop", "truncate", "values"];
-    const WEAK: [&str; 6] = ["show", "describe", "desc", "create", "set", "use"];
-    // slice by the original word's length: lowercasing can change the byte length ("İ")
-    let word_len = t.find(|c: char| !c.is_alphabetic()).unwrap_or(t.len());
-    let first = t[..word_len].to_lowercase();
-    let rest = t[word_len..].trim();
-    if rest.is_empty() && (STRONG.contains(&first.as_str()) || WEAK.contains(&first.as_str())) {
-        return true;
-    }
-    if t.trim_end().ends_with('?') {
-        return false;
-    }
-    if STRONG.contains(&first.as_str()) {
-        // "update me on …" / "select the best …" read as prose: require SQL-ish follow-up.
-        let next: String = rest.chars().take_while(|c| c.is_alphabetic()).collect::<String>().to_lowercase();
-        let prose = ["me", "the", "a", "an", "all", "my", "us", "some"];
-        if first == "select" && rest.starts_with(['*', '(', '"', '`', '\'', '1', '0']) {
-            return true;
-        }
-        if !prose.contains(&next.as_str()) || rest.contains(['*', '=', ',', '(', ';']) || rest.to_lowercase().contains(" from ") {
-            return true;
-        }
-    }
-    sqltext::looks_like_sql(text)
-}
-
 /// Seconds since the Unix epoch, as a string (`ThreadDoc.updated_at`).
 fn unix_secs_string() -> String {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     secs.to_string()
 }
 
-impl Render for ConsoleView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.render_console(window, cx)
+impl SqlTab for ConsoleView {
+    fn conn_id(&self) -> &str {
+        &self.conn_id
+    }
+
+    fn tx_state(&mut self) -> &mut TxState {
+        &mut self.tx
+    }
+
+    fn sql_busy(&self) -> bool {
+        self.running.is_some()
+    }
+
+    fn grid_selection(&mut self, text: Option<SharedString>, cx: &mut Context<Self>) {
+        self.status = text;
+        cx.emit(ViewEvent::TitleChanged);
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::composer_is_sql;
-    use core::prelude::v1::test;
-
-    #[test]
-    fn composer_mode() {
-        assert!(composer_is_sql("select"));
-        assert!(composer_is_sql("SELECT *"));
-        assert!(composer_is_sql("select id from users"));
-        assert!(composer_is_sql("show"));
-        assert!(composer_is_sql("with x as (select 1) select * from x"));
-        assert!(!composer_is_sql("/help"));
-        assert!(!composer_is_sql(""));
-        // lowercasing "İ" grows it by a byte: must not panic
-        assert!(!composer_is_sql("İ"));
-        assert!(!composer_is_sql("İx yz"));
-        assert!(!composer_is_sql("select the best customers?"));
+impl Render for ConsoleView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_console(window, cx)
     }
 }

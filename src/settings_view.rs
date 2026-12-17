@@ -402,7 +402,7 @@ impl Render for SettingsView {
             .child(section_label("AI", cx))
             .child(row(
                 "AI features",
-                Some("Ask questions in consoles, AI filters, fix and explain"),
+                Some("Ask questions in chats, AI filters, fix and explain"),
                 Switch::new("ai-enabled").checked(s.ai_enabled).small().on_click(|v: &bool, _, cx| {
                     let v = *v;
                     state::update_settings(cx, |s| s.ai_enabled = v);
@@ -412,7 +412,7 @@ impl Render for SettingsView {
             .child(cli_row)
             .child(config_row)
             .child(row("Default model", Some("Model for questions, filters, fix and explain"), default_model, cx))
-            .child(row("Tab names", Some("Names new console tabs from your first question (Off uses its first words)"), tab_names, cx))
+            .child(row("Tab names", Some("Name chat tabs from the first question (Off: first words)"), tab_names, cx))
             .child(div().pt(u(8.)).text_size(u(11.5)).text_color(c.placeholder).child(format!("Data: {}", crate::app::data_dir_label(cx))))
     }
 }

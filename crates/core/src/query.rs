@@ -916,10 +916,10 @@ pub(crate) fn explain(runner: &Runner, pool: &Arc<Pool>, req: &QueryRequest) -> 
     let body = &req.sql[r.start..r.end];
     let has_explain = toks.first().is_some_and(|t| t.is("explain"));
     if explain_analyzes(toks) {
-        return Err(invalid("EXPLAIN ANALYZE executes the statement; run it in the console instead"));
+        return Err(invalid("EXPLAIN ANALYZE runs the statement; run it in a terminal instead"));
     }
     if sqltok::hides_statements(d, body) {
-        return Err(invalid("the statement holds a backslash before a quote that the server may read as the end of a string; run it in the console instead"));
+        return Err(invalid("the statement holds a backslash before a quote that the server may read as the end of a string; run it in a terminal instead"));
     }
     let candidates: Vec<String> = if has_explain {
         vec![body.to_string()]

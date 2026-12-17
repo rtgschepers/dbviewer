@@ -15,6 +15,7 @@ use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::state;
 use crate::structure_view::StructureView;
 use crate::table_view::TableView;
+use crate::terminal_view::TerminalView;
 use crate::theme::{conn_color, u, ui};
 use crate::views::ViewEvent;
 use dbviewer_core::{Project, TableRef};
@@ -46,7 +47,8 @@ impl Global for Shell {}
 
 pub fn init(cx: &mut App) {
     route::<OpenPalette>(cx, |this, w, cx| this.toggle_palette(w, cx));
-    route::<NewConsole>(cx, |this, w, cx| this.new_console_for_active(w, cx));
+    route::<NewTerminal>(cx, |this, w, cx| this.new_tab_for_active("terminal", w, cx));
+    route::<NewChat>(cx, |this, w, cx| this.new_tab_for_active("chat", w, cx));
     route::<NewConnection>(cx, |_, w, cx| crate::connection_dialog::open(None, w, cx));
     route::<ImportEnv>(cx, |this, w, cx| this.import_env(w, cx));
     route::<CloseTab>(cx, |this, w, cx| {
@@ -169,7 +171,7 @@ pub fn data_dir_label(cx: &App) -> SharedString {
 #[serde(rename_all = "camelCase", default)]
 struct TabSpec {
     id: String,
-    /// "table" | "structure" | "console"
+    /// "table" | "structure" | "terminal" | "chat" | "result" ("console" is read as "chat")
     kind: String,
     conn_id: String,
     schema: String,
@@ -202,7 +204,8 @@ struct SavedTabs {
 enum TabView {
     Table(Entity<TableView>),
     Structure(Entity<StructureView>),
-    Console(Entity<ConsoleView>),
+    Terminal(Entity<TerminalView>),
+    Chat(Entity<ConsoleView>),
     Result(Entity<ResultView>),
 }
 
@@ -211,7 +214,8 @@ impl TabView {
         match self {
             TabView::Table(v) => v.focus_handle(cx),
             TabView::Structure(v) => v.focus_handle(cx),
-            TabView::Console(v) => v.focus_handle(cx),
+            TabView::Terminal(v) => v.focus_handle(cx),
+            TabView::Chat(v) => v.focus_handle(cx),
             TabView::Result(v) => v.focus_handle(cx),
         }
     }
@@ -219,7 +223,8 @@ impl TabView {
         match self {
             TabView::Table(v) => v.clone().into_any_element(),
             TabView::Structure(v) => v.clone().into_any_element(),
-            TabView::Console(v) => v.clone().into_any_element(),
+            TabView::Terminal(v) => v.clone().into_any_element(),
+            TabView::Chat(v) => v.clone().into_any_element(),
             TabView::Result(v) => v.clone().into_any_element(),
         }
     }
@@ -227,7 +232,8 @@ impl TabView {
         match self {
             TabView::Table(v) => v.read(cx).title(),
             TabView::Structure(v) => v.read(cx).title(),
-            TabView::Console(v) => v.read(cx).title(),
+            TabView::Terminal(v) => v.read(cx).title(),
+            TabView::Chat(v) => v.read(cx).title(),
             TabView::Result(v) => v.read(cx).title(),
         }
     }
@@ -235,7 +241,8 @@ impl TabView {
         match self {
             TabView::Table(v) => v.read(cx).is_dirty(),
             TabView::Structure(v) => v.read(cx).is_dirty(),
-            TabView::Console(v) => v.read(cx).is_dirty(),
+            TabView::Terminal(v) => v.read(cx).is_dirty(),
+            TabView::Chat(v) => v.read(cx).is_dirty(),
             TabView::Result(v) => v.read(cx).is_dirty(),
         }
     }
@@ -243,7 +250,8 @@ impl TabView {
         match self {
             TabView::Table(v) => v.read(cx).status_text(),
             TabView::Structure(v) => v.read(cx).status_text(),
-            TabView::Console(v) => v.read(cx).status_text(),
+            TabView::Terminal(v) => v.read(cx).status_text(),
+            TabView::Chat(v) => v.read(cx).status_text(),
             TabView::Result(v) => v.read(cx).status_text(),
         }
     }
@@ -255,14 +263,22 @@ struct Tab {
     _sub: Subscription,
 }
 
-/// Closing a console ends its session, which rolls back an open transaction.
+/// Closing a terminal or chat ends its session, which rolls back an open transaction.
 fn end_console_session(tab: &Tab, cx: &App) {
-    let TabView::Console(v) = &tab.view else { return };
-    let v = v.read(cx);
-    let session = v.tab_id().to_string();
-    let query = match &v.running {
-        Some(crate::console_view::Running::Sql { query_id, .. }) => Some(query_id.clone()),
-        _ => None,
+    let (session, query) = match &tab.view {
+        TabView::Terminal(v) => {
+            let v = v.read(cx);
+            (v.tab_id().to_string(), v.running_query())
+        }
+        TabView::Chat(v) => {
+            let v = v.read(cx);
+            let query = match &v.running {
+                Some(crate::console_view::Running::Sql { query_id, .. }) => Some(query_id.clone()),
+                _ => None,
+            };
+            (v.tab_id().to_string(), query)
+        }
+        _ => return,
     };
     state::run(cx, move |core| {
         if let Some(q) = query {
@@ -314,7 +330,8 @@ impl Render for DraggedTab {
 fn tab_icon(kind: &str) -> &'static str {
     match kind {
         "structure" => "columns-3",
-        "console" => "square-terminal",
+        "terminal" => "square-terminal",
+        "chat" | "console" => "bot-message-square",
         "result" => "rows-3",
         _ => "table",
     }
@@ -531,11 +548,19 @@ impl DbApp {
                 let sub = cx.subscribe_in(&view, window, move |this, _, ev: &ViewEvent, window, cx| this.on_view_event(&id, ev, window, cx));
                 Tab { spec, view: TabView::Result(view), _sub: sub }
             }
-            "console" => {
+            "terminal" => {
                 let (tab_id, conn, schema) = (spec.id.clone(), spec.conn_id.clone(), spec.schema.clone());
-                let view = cx.new(|cx| ConsoleView::with_id(tab_id, conn, schema, None, window, cx));
+                let view = cx.new(|cx| TerminalView::with_id(tab_id, conn, schema, None, window, cx));
                 let sub = cx.subscribe_in(&view, window, move |this, _, ev: &ViewEvent, window, cx| this.on_view_event(&id, ev, window, cx));
-                Tab { spec, view: TabView::Console(view), _sub: sub }
+                Tab { spec, view: TabView::Terminal(view), _sub: sub }
+            }
+            // "console" tabs saved before the terminal/chat split are chats
+            "chat" | "console" => {
+                let (tab_id, conn, schema) = (spec.id.clone(), spec.conn_id.clone(), spec.schema.clone());
+                let spec = TabSpec { kind: "chat".into(), ..spec };
+                let view = cx.new(|cx| ConsoleView::with_id(tab_id, conn, schema, window, cx));
+                let sub = cx.subscribe_in(&view, window, move |this, _, ev: &ViewEvent, window, cx| this.on_view_event(&id, ev, window, cx));
+                Tab { spec, view: TabView::Chat(view), _sub: sub }
             }
             _ => {
                 let view = cx.new(|cx| TableView::new(spec.table_ref(), window, cx));
@@ -573,7 +598,7 @@ impl DbApp {
                 self.activate(ix, window, cx);
             }
             ViewEvent::OpenStructure(t) => self.open_structure(t.clone(), window, cx),
-            ViewEvent::OpenConsole { conn_id, schema, sql } => self.open_console(conn_id.clone(), schema.clone(), sql.clone(), window, cx),
+            ViewEvent::OpenTerminal { conn_id, schema, sql } => self.open_terminal(conn_id.clone(), schema.clone(), sql.clone(), window, cx),
             ViewEvent::SchemaChanged { conn_id, schema } => {
                 let (c, s) = (conn_id.clone(), schema.clone());
                 self.sidebar.update(cx, |sb, cx| sb.reload_schema(&c, &s, cx));
@@ -670,25 +695,41 @@ impl DbApp {
         });
     }
 
-    pub fn open_console(&mut self, conn_id: String, schema: String, sql: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_terminal(&mut self, conn_id: String, schema: String, sql: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_sql_tab("terminal", conn_id, schema, sql, window, cx);
+    }
+
+    pub fn open_chat(&mut self, conn_id: String, schema: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_sql_tab("chat", conn_id, schema, None, window, cx);
+    }
+
+    /// Opens a new "terminal" or "chat" tab next to the active one.
+    fn open_sql_tab(&mut self, kind: &'static str, conn_id: String, schema: String, sql: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let weak = cx.entity().downgrade();
         ensure_connected(&conn_id.clone(), window, cx, move |window, cx| {
             weak.update(cx, |this, cx| {
-                let spec = TabSpec { kind: "console".into(), conn_id: conn_id.clone(), schema: schema.clone(), ..Default::default() };
+                let spec = TabSpec { kind: kind.into(), conn_id: conn_id.clone(), schema: schema.clone(), ..Default::default() };
                 let id = spec.id.clone();
                 let tab_id = spec.id.clone();
-                let view = cx.new(|cx| ConsoleView::with_id(tab_id, conn_id, schema, sql, window, cx));
-                let sub = cx.subscribe_in(&view, window, move |this, _, ev: &ViewEvent, window, cx| this.on_view_event(&id, ev, window, cx));
+                let view = if kind == "terminal" {
+                    let view = cx.new(|cx| TerminalView::with_id(tab_id, conn_id, schema, sql.clone(), window, cx));
+                    let sub = cx.subscribe_in(&view, window, move |this, _, ev: &ViewEvent, window, cx| this.on_view_event(&id, ev, window, cx));
+                    (TabView::Terminal(view), sub)
+                } else {
+                    let view = cx.new(|cx| ConsoleView::with_id(tab_id, conn_id, schema, window, cx));
+                    let sub = cx.subscribe_in(&view, window, move |this, _, ev: &ViewEvent, window, cx| this.on_view_event(&id, ev, window, cx));
+                    (TabView::Chat(view), sub)
+                };
                 let ix = this.active.map(|a| a + 1).unwrap_or(this.tabs.len()).min(this.tabs.len());
-                this.tabs.insert(ix, Tab { spec, view: TabView::Console(view), _sub: sub });
+                this.tabs.insert(ix, Tab { spec, view: view.0, _sub: view.1 });
                 this.activate(ix, window, cx);
             })
             .ok();
         });
     }
 
-    /// ⌘T: a console for the active tab's connection (else the first connected one).
-    fn new_console_for_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// ⌘T / ⌘J: a terminal or chat for the active tab's connection (else the first connected one).
+    fn new_tab_for_active(&mut self, kind: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let ws = shell_workspace::ws(cx);
         let from_tab = self.active.and_then(|ix| self.tabs.get(ix)).map(|t| (t.spec.conn_id.clone(), t.spec.schema.clone()));
         let target = from_tab.or_else(|| {
@@ -696,7 +737,7 @@ impl DbApp {
             ws.connections.iter().find(|c| ws.is_connected(&c.id)).or(ws.connections.first()).map(|c| (c.id.clone(), String::new()))
         });
         match target {
-            Some((conn, schema)) => self.open_console(conn, schema, None, window, cx),
+            Some((conn, schema)) => self.open_sql_tab(kind, conn, schema, None, window, cx),
             None => notify_error(window, cx, "Add a connection first (⌘N)."),
         }
     }
@@ -721,7 +762,7 @@ impl DbApp {
     }
 
     fn sync_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let table = self.active.and_then(|ix| self.tabs.get(ix)).filter(|t| t.spec.kind != "console" && t.spec.kind != "result").map(|t| t.spec.table_ref());
+        let table = self.active.and_then(|ix| self.tabs.get(ix)).filter(|t| t.spec.kind == "table" || t.spec.kind == "structure").map(|t| t.spec.table_ref());
         self.sidebar.update(cx, |s, cx| s.set_active(table, cx));
         self.sync_title(window, cx);
     }
@@ -866,7 +907,8 @@ impl DbApp {
         match ev {
             SidebarEvent::OpenTable { table, preview, focus } => self.open_table(table.clone(), *preview, *focus, window, cx),
             SidebarEvent::OpenStructure(t) => self.open_structure(t.clone(), window, cx),
-            SidebarEvent::OpenConsole { conn_id, schema, sql } => self.open_console(conn_id.clone(), schema.clone(), sql.clone(), window, cx),
+            SidebarEvent::OpenTerminal { conn_id, schema, sql } => self.open_terminal(conn_id.clone(), schema.clone(), sql.clone(), window, cx),
+            SidebarEvent::OpenChat { conn_id, schema } => self.open_chat(conn_id.clone(), schema.clone(), window, cx),
             SidebarEvent::ConnectionRemoved(id) => {
                 let id = id.clone();
                 self.close_where(|s| s.conn_id == id, window, cx);
@@ -1088,7 +1130,7 @@ impl DbApp {
                         self.active.and_then(|ix| self.tabs.get(ix)).map(|t| t.spec.conn_id.clone()).or_else(|| ws.read(cx).connections.first().map(|c| c.id.clone()))
                     };
                     if let Some(conn) = conn {
-                        self.open_console(conn, String::new(), Some(q.sql), window, cx);
+                        self.open_terminal(conn, String::new(), Some(q.sql), window, cx);
                     }
                 }
             }
@@ -1205,7 +1247,8 @@ impl DbApp {
                             .child(div().pl(u(12.)).text_size(u(12.)).child("⌘K"))
                             .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPalette), cx)),
                     )
-                    .child(action_button("tb-console", Icon::new(IconName::SquareTerminal), "New console (⌘T)", Box::new(NewConsole)))
+                    .child(action_button("tb-terminal", Icon::new(IconName::SquareTerminal), "New terminal (⌘T)", Box::new(NewTerminal)))
+                    .child(action_button("tb-chat", Icon::new(Lucide("bot-message-square")), "New chat (⌘J)", Box::new(NewChat)))
                     .child(action_button("tb-settings", Icon::new(IconName::Settings), "Settings (⌘,)", Box::new(OpenSettings))),
             )
     }
@@ -1338,7 +1381,7 @@ impl DbApp {
                     }))
                     .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
                         if ev.click_count() == 2 {
-                            this.new_console_for_active(window, cx);
+                            this.new_tab_for_active("terminal", window, cx);
                         }
                     })),
             )
@@ -1382,7 +1425,8 @@ impl DbApp {
             .child(div().mb(u(20.)).text_size(u(14.)).text_color(c.placeholder).child(hint))
             .child(row("e-new", "New connection", "⌘N", Box::new(NewConnection)))
             .child(row("e-palette", "Go to table…", "⌘K", Box::new(OpenPalette)))
-            .child(row("e-console", "New console", "⌘T", Box::new(NewConsole)))
+            .child(row("e-terminal", "New terminal", "⌘T", Box::new(NewTerminal)))
+            .child(row("e-chat", "New chat", "⌘J", Box::new(NewChat)))
             .child(row("e-settings", "Settings", "⌘,", Box::new(OpenSettings)))
             .child(row("e-keys", "Keyboard shortcuts", "⌘/", Box::new(OpenShortcuts)))
     }
@@ -1550,7 +1594,8 @@ impl DbApp {
             "open" => self.open_table(tref(&p), false, true, window, cx),
             "preview" => self.open_table(tref(&p), true, false, window, cx),
             "structure" => self.open_structure(tref(&p), window, cx),
-            "console" => self.open_console(arg.into(), String::new(), None, window, cx),
+            "terminal" => self.open_terminal(arg.into(), String::new(), None, window, cx),
+            "chat" | "console" => self.open_chat(arg.into(), String::new(), window, cx),
             "palette" => {
                 self.toggle_palette(window, cx);
                 if let Some((v, _)) = &self.palette {

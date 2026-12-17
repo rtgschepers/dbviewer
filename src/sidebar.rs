@@ -28,7 +28,8 @@ const BASE_PAD: f32 = 10.;
 pub enum SidebarEvent {
     OpenTable { table: TableRef, preview: bool, focus: bool },
     OpenStructure(TableRef),
-    OpenConsole { conn_id: String, schema: String, sql: Option<String> },
+    OpenTerminal { conn_id: String, schema: String, sql: Option<String> },
+    OpenChat { conn_id: String, schema: String },
     /// A connection was deleted: close its tabs.
     ConnectionRemoved(String),
 }
@@ -905,7 +906,7 @@ impl Sidebar {
             Some(q.conn_id.clone())
         };
         if let Some(conn_id) = conn_id {
-            cx.emit(SidebarEvent::OpenConsole { conn_id, schema: String::new(), sql: Some(q.sql.clone()) });
+            cx.emit(SidebarEvent::OpenTerminal { conn_id, schema: String::new(), sql: Some(q.sql.clone()) });
         }
     }
 
@@ -1136,13 +1137,19 @@ impl Sidebar {
                     let id2 = id.clone();
                     menu.item(item("Connect", Some(Icon::new(Lucide("plug"))), Box::new(move |this, w, cx| this.expand_conn(id2.clone(), w, cx))))
                 };
-                let id2 = id.clone();
+                let (id2, id3) = (id.clone(), id.clone());
                 menu = menu
                     .item(
-                        item("New console", Some(Icon::new(IconName::SquareTerminal)), Box::new(move |_, _, cx| {
-                            cx.emit(SidebarEvent::OpenConsole { conn_id: id2.clone(), schema: String::new(), sql: None });
+                        item("New terminal", Some(Icon::new(IconName::SquareTerminal)), Box::new(move |_, _, cx| {
+                            cx.emit(SidebarEvent::OpenTerminal { conn_id: id2.clone(), schema: String::new(), sql: None });
                         }))
                         .keys("⌘T"),
+                    )
+                    .item(
+                        item("New chat", Some(Icon::new(Lucide("bot-message-square"))), Box::new(move |_, _, cx| {
+                            cx.emit(SidebarEvent::OpenChat { conn_id: id3.clone(), schema: String::new() });
+                        }))
+                        .keys("⌘J"),
                     )
                     .item({
                         let id = id.clone();
@@ -1187,9 +1194,13 @@ impl Sidebar {
                 let (id2, s2) = (id.clone(), s.clone());
                 let (id3, s3) = (id.clone(), s.clone());
                 let (id4, s4) = (id.clone(), s.clone());
+                let (id6, s6) = (id.clone(), s.clone());
                 let s5 = s.clone();
-                menu.item(item("New console", Some(Icon::new(IconName::SquareTerminal)), Box::new(move |_, _, cx| {
-                    cx.emit(SidebarEvent::OpenConsole { conn_id: id2.clone(), schema: s2.clone(), sql: None });
+                menu.item(item("New terminal", Some(Icon::new(IconName::SquareTerminal)), Box::new(move |_, _, cx| {
+                    cx.emit(SidebarEvent::OpenTerminal { conn_id: id2.clone(), schema: s2.clone(), sql: None });
+                })))
+                .item(item("New chat", Some(Icon::new(Lucide("bot-message-square"))), Box::new(move |_, _, cx| {
+                    cx.emit(SidebarEvent::OpenChat { conn_id: id6.clone(), schema: s6.clone() });
                 })))
                 .item(item("Refresh", Some(Icon::new(IconName::RefreshCw)), Box::new(move |this, _, cx| {
                     this.load_tables(id3.clone(), s3.clone(), true, cx)
@@ -1213,8 +1224,8 @@ impl Sidebar {
                     item("Open structure", Some(Icon::new(Lucide("columns-3"))), Box::new(move |_, _, cx| cx.emit(SidebarEvent::OpenStructure(t2.clone()))))
                         .keys("⌘↵"),
                 )
-                .item(item("New console with SELECT", Some(Icon::new(IconName::SquareTerminal)), Box::new(move |_, _, cx| {
-                    cx.emit(SidebarEvent::OpenConsole { conn_id: t3.conn_id.clone(), schema: t3.schema.clone(), sql: Some(sql.clone()) })
+                .item(item("Query in terminal", Some(Icon::new(IconName::SquareTerminal)), Box::new(move |_, _, cx| {
+                    cx.emit(SidebarEvent::OpenTerminal { conn_id: t3.conn_id.clone(), schema: t3.schema.clone(), sql: Some(sql.clone()) })
                 })))
                 .separator()
                 .item(item("Copy name", Some(Icon::new(Lucide("clipboard-copy"))), Box::new(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())))))
@@ -1222,7 +1233,7 @@ impl Sidebar {
             }
             Key::Saved(id) => {
                 let (i1, i2, i3) = (id.clone(), id.clone(), id.clone());
-                menu.item(item("Open in console", Some(Icon::new(IconName::SquareTerminal)), Box::new(move |this, _, cx| this.open_saved(&i1, cx))))
+                menu.item(item("Open in terminal", Some(Icon::new(IconName::SquareTerminal)), Box::new(move |this, _, cx| this.open_saved(&i1, cx))))
                     .item(item("Rename…", Some(Icon::new(Lucide("pencil"))), Box::new(move |this, w, cx| this.rename_saved(&i2, w, cx))))
                     .separator()
                     .item(item("Delete…", Some(Icon::new(Lucide("trash"))), Box::new(move |this, w, cx| this.delete_saved(&i3, w, cx))).danger())
@@ -1385,7 +1396,7 @@ impl Sidebar {
                     )
                     .child(
                         div()
-                            .id(("sb-console", ix))
+                            .id(("sb-terminal", ix))
                             .absolute()
                             .right(u(13.))
                             .size(u(22.))
@@ -1397,11 +1408,11 @@ impl Sidebar {
                             .group_hover("sb-row", |s| s.visible())
                             .hover(|s| s.bg(c.selected))
                             .child(Icon::new(IconName::SquareTerminal).size(u(14.)).text_color(c.muted))
-                            .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("New console").build(window, cx))
+                            .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("New terminal").build(window, cx))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.stop_propagation();
-                                cx.emit(SidebarEvent::OpenConsole { conn_id: id_str.clone(), schema: String::new(), sql: None });
+                                cx.emit(SidebarEvent::OpenTerminal { conn_id: id_str.clone(), schema: String::new(), sql: None });
                             })),
                     )
                     .relative();

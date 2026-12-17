@@ -57,7 +57,8 @@ struct Entry {
 
 /// (id, label, keys, icon)
 const ACTIONS: &[(&str, &str, &str, &str)] = &[
-    ("new-console", "New console", "⌘T", "square-terminal"),
+    ("new-terminal", "New terminal", "⌘T", "square-terminal"),
+    ("new-chat", "New chat", "⌘J", "bot-message-square"),
     ("new-connection", "New connection…", "⌘N", "plus"),
     ("import-env", "Import .env file…", "", "file-up"),
     ("new-project", "New project…", "", "folder-plus"),
@@ -78,7 +79,8 @@ const ACTIONS: &[(&str, &str, &str, &str)] = &[
 /// Dispatches a palette action id (from `PaletteItem::Action`).
 pub fn run_action(id: &str, window: &mut Window, cx: &mut App) {
     let action: Option<Box<dyn Action>> = match id {
-        "new-console" => Some(Box::new(NewConsole)),
+        "new-terminal" => Some(Box::new(NewTerminal)),
+        "new-chat" => Some(Box::new(NewChat)),
         "new-connection" => Some(Box::new(NewConnection)),
         "import-env" => Some(Box::new(ImportEnv)),
         "new-project" => Some(Box::new(NewProject)),

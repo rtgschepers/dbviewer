@@ -218,7 +218,7 @@ impl Pool {
             if now >= deadline {
                 return Err(err(
                     ErrorCode::Db,
-                    "all connections of this connection are busy; close some console tabs or wait for running queries",
+                    "all connections are busy; close some terminal or chat tabs, or wait",
                 ));
             }
             st = self.cv.wait_timeout(st, deadline - now).unwrap().0;

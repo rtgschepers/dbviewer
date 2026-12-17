@@ -19,7 +19,7 @@ sidebar / tabs / content / status bar is fine). Sister project with the same sta
 |---|---|---|
 | `crates/core/` | core agent | `Core` facade (blocking, thread safe), store, secrets, drivers, SSH tunnels, metadata, paging, changes, sqltext, copy formats, export, env import, fuzzy, AI |
 | `src/main.rs`, `app.rs`, `state.rs`, `theme.rs`, `actions.rs`, `assets.rs`, `sidebar.rs`, `palette.rs`, `connection_dialog.rs`, `settings_view.rs`, `src/shell_*.rs`, `bundle.sh`, `assets/` | shell agent | window, title bar, project switcher, sidebar tree, tabs, status bar, command palette (⌘K), connection form, settings, shortcuts, menus, theme |
-| `src/views.rs`, `grid.rs`, `table_view.rs`, `console_view.rs`, `structure_view.rs`, `src/data_*.rs`, `src/console_*.rs` | data agent | data grid, table view, AI console thread, structure view, record panel, export dialog |
+| `src/views.rs`, `grid.rs`, `table_view.rs`, `console_view.rs`, `terminal_view.rs`, `sql_run.rs`, `structure_view.rs`, `src/data_*.rs`, `src/console_*.rs` | data agent | data grid, table view, SQL terminal, AI chat thread, structure view, record panel, export dialog |
 
 Shared contract: `crates/core/src/{model.rs,error.rs,lib.rs}`, public signatures in
 `crates/core/src/{core.rs,fuzzy.rs,sqltext.rs,copy.rs}`, `src/views.rs`, `src/state.rs`. Additions
@@ -31,7 +31,8 @@ may add `mod` lines to `src/main.rs`).
 
 ### View contract (data agent implements, shell agent uses)
 - `table_view::TableView::new(table: TableRef, window, cx)`
-- `console_view::ConsoleView::new(conn_id: String, schema: String, sql: Option<String>, window, cx)`
+- `terminal_view::TerminalView::with_id(tab_id: String, conn_id: String, schema: String, sql: Option<String>, window, cx)`
+- `console_view::ConsoleView::with_id(tab_id: String, conn_id: String, schema: String, window, cx)` (the chat tab)
 - `structure_view::StructureView::new(table: TableRef, window, cx)`
 - each: `impl Render + Focusable + EventEmitter<views::ViewEvent>`, `fn title(&self) -> SharedString`,
   `fn is_dirty(&self) -> bool`, `fn status_text(&self) -> Option<SharedString>`.
@@ -65,20 +66,19 @@ Own target dir per agent: `CARGO_TARGET_DIR=target/<core|shell|data> cargo build
 you don't own, wait a minute and retry. Don't add crates without need.
 
 
-## The console is a thread (AI-first, the big redesign)
-A console tab is a **thread** with a database, like a Delta/Zed agent thread: a scrolling list of
-blocks and a **composer** at the bottom. You either type SQL (it runs) or plain language (the AI
-writes the SQL, runs it when safe, and answers). `sqltext::looks_like_sql` decides; the composer
-shows a live mode chip (`SQL` / `Ask`) that can be flipped by clicking it or with ⌘/ … be creative,
-but keep it quiet and fast.
+## The chat is a thread (AI-first, the big redesign)
+A chat tab (⌘J) is a **thread** with a database, like a Delta/Zed agent thread: a scrolling list of
+blocks and a **composer** at the bottom. Everything typed goes to the AI, which writes the SQL,
+runs it when safe, and answers; slash commands still work. SQL typed by hand goes in a terminal
+tab (⌘T): an editor on top and per-statement results below … be creative, but keep it quiet and
+fast.
 
-**Composer** (Delta-style box, recessed bg, rounded 6px): multi-line, SQL highlighting when in SQL
-mode; ↵ sends single-line prompts, ⌘↵ always sends, ⇧↵ newline; ↑ on empty composer recalls the
-previous entry; footer row: connection · schema breadcrumb (switchable), model picker
-("Claude · haiku ▾": Default / haiku / sonnet / opus, default `settings.ai_model`), mode chip, send button.
-`@table` mentions (autocomplete from the schema index) pin tables into the AI context; slash
-commands: `/explain`, `/fix`, `/format`, `/convert <dialect>`, `/history`, `/save <name>`, `/clear`.
-Schema-aware SQL autocomplete in SQL mode.
+**Composer** (Delta-style box, recessed bg, rounded 6px): multi-line; ↵ sends to the AI, ⇧↵ newline;
+↑ on empty composer recalls an earlier question; footer row: connection · schema breadcrumb
+(switchable), model picker ("Claude · haiku ▾": Default / haiku / sonnet / opus, default
+`settings.ai_model`), send button. `@table` mentions (autocomplete from the schema index) pin tables
+into the AI context; slash commands: `/explain`, `/fix`, `/format`, `/convert <dialect>`, `/history`,
+`/save <name>`, `/clear`.
 
 **Blocks**
 - *SQL block*: highlighted SQL, meta line (`124 rows · 38 ms`), inline result grid (same grid
@@ -87,7 +87,7 @@ Schema-aware SQL autocomplete in SQL mode.
 - *Prompt block*: the user's question (avatar-less, subtle bubble like Delta).
 - *AI block*: collapsible activity line like Delta's "Thought 2 times, read 1 file" built from
   AiEvents ("Read 3 tables · ran 2 queries · 4.1s"), streamed answer text, generated SQL card with
-  Run / Edit (into composer) / Copy, merged with its result into one card. AI SQL never auto-runs:
+  Run / Open in terminal / Copy, merged with its result into one card. AI SQL never auto-runs:
   manual Run (⌘↵ in an empty composer runs the latest unrun AI query); badge "Read-only" or
   "Writes · UPDATE t" (red connections confirm). After a run, Summarize gives a one-line answer.
 - Follow-ups use the thread as context (`AiRequest.history`: prompts, SQL, compact results), so

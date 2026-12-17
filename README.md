@@ -19,8 +19,8 @@
 - **Sidebar filter**: type to filter tables and columns of the open databases; tables expand to show their columns, Esc clears it
 - **Jump anywhere** with Cmd/Ctrl+K: tables, columns (`orders total`), connections, saved queries and recent tables
 - **Filtering** with raw SQL `WHERE` / `ORDER BY` (highlighting and completion), quick find, per-column filters
-- **SQL console** with schema-aware autocomplete, formatting, export, history, saved queries and EXPLAIN; asks before UPDATE/DELETE without WHERE and before writes on red (production) connections
-- **AI** through an agent CLI you are already logged in to: Claude Code (`claude`), Codex (`codex`) or Antigravity (`agy`), picked with a model per provider in Settings → AI: Cmd/Ctrl+\ writes or changes SQL inline, fix failed queries, plain-language table filters, explain a query or its EXPLAIN plan, and convert between dialects; console tabs and saved queries are named by their own provider and model (e.g. Claude `haiku`). Optional local [Ollama](https://ollama.com) (off by default) only powers inline ghost-text suggestions while you type
+- **SQL terminal** (⌘T): an editor with schema-aware autocomplete, results per statement, formatting, export, history, saved queries and EXPLAIN; asks before UPDATE/DELETE without WHERE and before writes on red (production) connections
+- **AI** through the Claude Code CLI (`claude`) you are already logged in to, with a model picked in Settings → AI: ask questions in a chat tab (⌘J), fix failed queries, plain-language table filters, explain a query or its EXPLAIN plan, and convert between dialects; chat tabs are named by a fast model (e.g. `haiku`)
 - **Selection totals**: count, sum, average, min and max of the selected cells in the status bar
 - **Foreign keys**: Cmd/Ctrl-click a value to open the referenced row; mouse back/forward to return
 - **Copy as** TSV, CSV, JSON, SQL INSERT or Markdown; paste TSV/CSV from a spreadsheet

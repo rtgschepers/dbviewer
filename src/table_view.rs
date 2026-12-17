@@ -1399,10 +1399,10 @@ impl TableView {
                             .on_click(cx.listener(|this, _, _, cx| cx.emit(ViewEvent::OpenStructure(this.table.clone())))),
                     )
                     .child(
-                        data_ui::icon_button("console", DIcon::Terminal, "New console")
+                        data_ui::icon_button("terminal", DIcon::Terminal, "New terminal")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let sql = format!("SELECT * FROM {} LIMIT 100", sqltext::quote_ident(this.driver, &this.table.table));
-                                cx.emit(ViewEvent::OpenConsole { conn_id: this.table.conn_id.clone(), schema: this.table.schema.clone(), sql: Some(sql) })
+                                cx.emit(ViewEvent::OpenTerminal { conn_id: this.table.conn_id.clone(), schema: this.table.schema.clone(), sql: Some(sql) })
                             })),
                     )
                     .child(

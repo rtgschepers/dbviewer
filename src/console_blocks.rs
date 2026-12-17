@@ -1,7 +1,7 @@
-//! Rendering of the console thread: blocks (prompt, SQL + results, AI answer with activity line
+//! Rendering of the chat thread: blocks (prompt, SQL + results, AI answer with activity line
 //! and SQL card, notes), the Delta-style composer and the empty state. OWNER: data agent.
 use dbviewer_core::copy::CopyFormat;
-use dbviewer_core::{AiTask, QueryHistory};
+use dbviewer_core::AiTask;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 #[allow(unused_imports)]
@@ -14,8 +14,9 @@ use gpui_component::text::{TextView, TextViewStyle};
 use gpui_component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use crate::console_model::*;
-use crate::console_view::{CONTEXT, ClearThread, ConsoleView, FocusComposer, SLASH, StopRunning, ToggleMode};
+use crate::console_view::{CONTEXT, ClearThread, ConsoleView, FocusComposer, SLASH, StopRunning};
 use crate::data_ui::{self, DIcon};
+use crate::sql_run::{self, is_password_error};
 
 const MAX_W: Pixels = px(900.);
 const GRID_ROWS: f32 = 12.;
@@ -81,15 +82,21 @@ impl ConsoleView {
             .track_focus(&self.focus)
             .size_full()
             .bg(bg)
-            .on_action(cx.listener(|this, _: &ToggleMode, _, cx| this.toggle_mode(cx)))
             .on_action(cx.listener(|this, _: &StopRunning, _, cx| this.stop(cx)))
+            // ⌘. is the editor's code-actions key: stop instead while something runs
+            .capture_action(cx.listener(|this, _: &gpui_component::input::ToggleCodeActions, _, cx| {
+                if this.running.is_some() {
+                    this.stop(cx);
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(|this, _: &FocusComposer, window, cx| this.composer.update(cx, |s, cx| s.focus(window, cx))))
             .on_action(cx.listener(|this, _: &ClearThread, window, cx| {
                 // /clear can't run while busy: leave the composer alone instead of filling it
                 if this.running.is_some() {
                     return;
                 }
-                this.set_composer("/clear".into(), Some(false), window, cx);
+                this.set_composer("/clear".into(), window, cx);
                 this.send(window, cx);
             }))
             .child(div().flex_1().min_h_0().w_full().child(thread))
@@ -101,9 +108,9 @@ impl ConsoleView {
         let theme = cx.theme();
         // a few useful commands; no-argument ones run on click, the rest go into the composer
         const IDEAS: [(&str, &str, bool); 4] = [
-            ("/help", "What the console can do", true),
-            ("/history", "Browse earlier queries on this connection", true),
-            ("/format", "Format the SQL in the composer", false),
+            ("/help", "What the chat can do", true),
+            ("/explain", "Explain a query: /explain SELECT …", false),
+            ("/history", "Open a past query in a terminal", true),
             ("/clear", "Start over with an empty thread", true),
         ];
         let name = if self.conn_name.is_empty() { "your database".to_string() } else { self.conn_name.clone() };
@@ -128,7 +135,7 @@ impl ConsoleView {
                         div()
                             .text_size(u(14.))
                             .text_color(theme.muted_foreground)
-                            .child("Type SQL and it runs. Ask in plain words and the AI writes the query for you to run."),
+                            .child("Ask in plain words; the AI writes the query."),
                     )
                     .child(v_flex().pt_2().gap_0p5().children(IDEAS.iter().enumerate().map(|(i, &(cmd, desc, run))| {
                         let hover = theme.secondary_hover;
@@ -146,10 +153,10 @@ impl ConsoleView {
                             .child(div().text_size(u(13.5)).text_color(theme.muted_foreground).child(desc))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if run {
-                                    this.set_composer(cmd.to_string(), Some(false), window, cx);
+                                    this.set_composer(cmd.to_string(), window, cx);
                                     this.send(window, cx);
                                 } else {
-                                    this.set_composer(format!("{cmd} "), Some(false), window, cx);
+                                    this.set_composer(format!("{cmd} "), window, cx);
                                 }
                             }))
                     })))
@@ -198,7 +205,7 @@ impl ConsoleView {
             .child(
                 div().invisible().group_hover("prompt", |s| s.visible()).child(
                     data_ui::icon_button(("edit-prompt", id as usize), DIcon::Pen, "Edit and resend")
-                        .on_click(cx.listener(move |this, _, window, cx| this.set_composer(t.clone(), Some(false), window, cx))),
+                        .on_click(cx.listener(move |this, _, window, cx| this.set_composer(t.clone(), window, cx))),
                 ),
             )
             .into_any_element()
@@ -275,8 +282,8 @@ impl ConsoleView {
                                 .on_click(cx.listener(move |this, _, window, cx| this.run_sql(sql.clone(), Origin::User, window, cx))),
                         )
                         .child(
-                            data_ui::icon_button(("edit-sql", id as usize), DIcon::Pen, "Edit in composer")
-                                .on_click(cx.listener(move |this, _, window, cx| this.set_composer(sql2.clone(), Some(true), window, cx))),
+                            data_ui::icon_button(("edit-sql", id as usize), DIcon::Terminal, "Open in terminal")
+                                .on_click(cx.listener(move |this, _, _, cx| this.open_in_terminal(sql2.clone(), cx))),
                         )
                         .when(!s.explain, |el| {
                             el.child(
@@ -401,27 +408,6 @@ impl ConsoleView {
             .text_color(color)
             .child(label)
             .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-            .into_any_element()
-    }
-
-    /// Warning pill while the thread's session holds an uncommitted transaction.
-    fn tx_badge(&self, cx: &App) -> AnyElement {
-        let color = cx.theme().warning;
-        div()
-            .id("tx-open")
-            .flex_none()
-            .mr_1()
-            .px(u(6.))
-            .py(u(1.))
-            .rounded(u(4.))
-            .border_1()
-            .border_color(color.opacity(0.4))
-            .bg(color.opacity(0.12))
-            .text_size(u(11.5))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(color)
-            .child("Transaction open")
-            .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("Run COMMIT or ROLLBACK. Closing the tab rolls it back.").build(window, cx))
             .into_any_element()
     }
 
@@ -565,7 +551,7 @@ impl ConsoleView {
                                 .small()
                                 .icon(Icon::new(DIcon::Refresh))
                                 .label("Retry")
-                                .on_click(cx.listener(move |this, _, window, cx| this.set_composer(prompt.clone(), Some(false), window, cx))),
+                                .on_click(cx.listener(move |this, _, window, cx| this.set_composer(prompt.clone(), window, cx))),
                         ))
                     }),
                 );
@@ -679,8 +665,8 @@ impl ConsoleView {
                     .child(div().min_w_0().truncate().text_size(u(12.5)).text_color(theme.muted_foreground).child(meta))
                     .child(div().flex_1())
                     .child(
-                        data_ui::icon_button(("edit-gen", id as usize), DIcon::Pen, "Edit in composer")
-                            .on_click(cx.listener(move |this, _, window, cx| this.set_composer(sql_e.clone(), Some(true), window, cx))),
+                        data_ui::icon_button(("edit-gen", id as usize), DIcon::Terminal, "Open in terminal")
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_in_terminal(sql_e.clone(), cx))),
                     )
                     .child(data_ui::icon_button(("copy-gen", id as usize), DIcon::Copy, "Copy SQL").on_click(move |_, window, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(sql_c.clone()));
@@ -797,7 +783,6 @@ impl ConsoleView {
         let theme = cx.theme().clone();
         let text = self.composer_text(cx);
         let running = self.running.is_some();
-        let sql = self.mode_sql;
         let line_h = u(21.);
         let editor_h = line_h * self.composer_lines.max(1) as f32 + u(2.);
         let focused = self.composer.read(cx).focus_handle(cx).is_focused(_window);
@@ -828,7 +813,7 @@ impl ConsoleView {
                         .hover(move |s| s.bg(hover))
                         .child(div().w(u(90.)).font_family(theme.mono_font_family.clone()).text_size(u(13.)).text_color(theme.foreground).child(c))
                         .child(div().text_size(u(13.)).text_color(theme.muted_foreground).child(d))
-                        .on_click(cx.listener(move |this, _, window, cx| this.set_composer(cmd.clone(), Some(false), window, cx)))
+                        .on_click(cx.listener(move |this, _, window, cx| this.set_composer(cmd.clone(), window, cx)))
                 }))
         });
 
@@ -899,22 +884,14 @@ impl ConsoleView {
                 }
                 menu
             });
-        let multiline = text.contains('\n');
-        // valid SQL runs as typed; anything else (questions, typos) goes to the AI
-        let will_run = !text.trim().is_empty() && self.will_run_sql(&text);
         let send_btn = if running {
             Button::new("stop").small().icon(Icon::new(DIcon::Stop)).tooltip("Stop (⌘. / Esc)").on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
         } else {
             Button::new("send")
                 .small()
                 .primary()
-                .icon(Icon::new(if will_run { DIcon::Play } else { DIcon::ArrowUp }))
-                .tooltip(match (will_run, multiline) {
-                    (true, false) => "Run SQL (↵) · ⇧↵ newline",
-                    (true, true) => "Run SQL (⌘↵) · ⇧↵ newline",
-                    (false, false) => "Ask AI (↵) · ⇧↵ newline",
-                    (false, true) => "Ask AI (⌘↵) · ⇧↵ newline",
-                })
+                .icon(Icon::new(DIcon::ArrowUp))
+                .tooltip("Send (↵) · ⇧↵ new line")
                 .disabled(text.trim().is_empty())
                 .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
         };
@@ -967,7 +944,7 @@ impl ConsoleView {
                                     .pt(u(12.))
                                     .pb(u(4.))
                                     .text_size(u(14.))
-                                    .child(div().h(editor_h).child(Editor::new(&self.composer).xsmall().appearance(false).bordered(false).h(editor_h).p_0().when(!sql, |e| e.font_family(theme.font_family.clone()).text_size(u(14.))))),
+                                    .child(div().h(editor_h).child(Editor::new(&self.composer).xsmall().appearance(false).bordered(false).h(editor_h).p_0().font_family(theme.font_family.clone()).text_size(u(14.)))),
                             )
                             .child(
                                 h_flex()
@@ -979,67 +956,11 @@ impl ConsoleView {
                                     .child(provider_btn)
                                     .child(effort_btn)
                                     .child(div().flex_1().min_w_0())
-                                    .when(self.tx_open && !self.read_only, |el| el.child(self.tx_badge(cx)))
+                                    .when(self.tx.open && !self.read_only, |el| el.child(sql_run::tx_badge(cx)))
                                     .child(send_btn),
                             ),
                     ),
             )
             .into_any_element()
     }
-}
-
-/// History browser (/history): click an entry to put it in the composer.
-pub fn open_history_dialog(items: Vec<QueryHistory>, weak: WeakEntity<ConsoleView>, window: &mut Window, cx: &mut App) {
-    let items = std::rc::Rc::new(items);
-    window.open_dialog(cx, move |d, _, cx| {
-        let theme = cx.theme();
-        let hover = theme.list_hover;
-        let mono = theme.mono_font_family.clone();
-        let rows = items.iter().enumerate().map(|(i, h)| {
-            let sql = h.sql.clone();
-            let weak = weak.clone();
-            v_flex()
-                .id(("hist", i))
-                .px_3()
-                .py_2()
-                .gap_1()
-                .border_b_1()
-                .border_color(theme.border)
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .child(div().font_family(mono.clone()).text_size(u(13.)).line_clamp(3).child(h.sql.clone()))
-                .child(
-                    div()
-                        .text_size(u(12.))
-                        .text_color(if h.error.is_empty() { theme.muted_foreground } else { theme.red_light })
-                        .child(if h.error.is_empty() {
-                            format!("{} · {} · {}", h.ran_at, data_ui::plural(h.row_count.max(0), "row", "rows"), data_ui::fmt_ms(h.duration_ms))
-                        } else {
-                            format!("{} · {}", h.ran_at, h.error.lines().next().unwrap_or(""))
-                        }),
-                )
-                .on_click(move |_, window, cx| {
-                    let sql = sql.clone();
-                    window.close_dialog(cx);
-                    weak.update(cx, |this, cx| this.set_composer(sql, Some(true), window, cx)).ok();
-                })
-        });
-        d.title("Query history").w(px(760.)).child(
-            v_flex()
-                .id("hist-list")
-                .h(u(460.))
-                .overflow_y_scroll()
-                .rounded(u(6.))
-                .border_1()
-                .border_color(theme.border)
-                .when(items.is_empty(), |el| el.child(div().p_3().child(data_ui::muted("No queries yet.", cx))))
-                .children(rows),
-        )
-    });
-}
-
-/// Errors that need a password, not a SQL fix ("connection … needs a password"). Raised before
-/// any statement is sent, so the run has no results; "Connect…" then runs the SQL again.
-fn is_password_error(msg: &str) -> bool {
-    msg.contains("needs a password") || msg.contains("password of") && msg.contains("is not saved")
 }

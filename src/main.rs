@@ -20,10 +20,12 @@ mod shell_menu;
 mod shell_widgets;
 mod shell_workspace;
 mod sidebar;
+mod sql_run;
 mod screenshot;
 mod state;
 mod structure_view;
 mod table_view;
+mod terminal_view;
 mod theme;
 mod views;
 

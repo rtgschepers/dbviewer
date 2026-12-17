@@ -20,10 +20,14 @@ use std::time::Instant;
 const MAX_EXPLORE_ROUNDS: usize = 3;
 const EXPLORE_ROWS: usize = 20;
 
+/// Custom CLI path and config folder ("" = auto).
+type ClaudePaths = (String, String);
+
 #[derive(Default)]
 pub(crate) struct AiState {
     running: Mutex<HashMap<String, Arc<AtomicBool>>>,
-    providers: Mutex<Option<Vec<AiProviderInfo>>>,
+    /// Last detection, keyed by the Claude paths from Settings it ran with.
+    providers: Mutex<Option<(ClaudePaths, Vec<AiProviderInfo>)>>,
 }
 
 struct RunGuard<'a> {
@@ -594,24 +598,27 @@ impl Core {
             .collect())
     }
 
-    pub(crate) fn ai_providers_impl(&self, refresh: bool) -> Vec<AiProviderInfo> {
-        if !refresh {
-            if let Some(p) = self.ai.providers.lock().unwrap().clone() {
-                return p;
-            }
+    pub(crate) fn ai_providers_impl(&self, settings: &Settings, refresh: bool) -> Vec<AiProviderInfo> {
+        let key = (settings.claude_path.trim().to_string(), settings.claude_config_dir.trim().to_string());
+        if !refresh
+            && let Some((k, p)) = self.ai.providers.lock().unwrap().clone()
+            && k == key
+        {
+            return p;
         }
-        let mut out = vec![];
-        let cli = |name: &str, provider: AiProvider, models: Vec<String>| {
-            let bin = providers::find_binary(name, refresh);
-            AiProviderInfo {
-                provider,
-                available: bin.is_some(),
-                location: bin.map(|b| b.to_string_lossy().into_owned()).unwrap_or_default(),
-                models,
-            }
-        };
-        out.push(cli("claude", AiProvider::Claude, vec!["".into(), "haiku".into(), "sonnet".into(), "opus".into()]));
-        *self.ai.providers.lock().unwrap() = Some(out.clone());
+        let (bin, custom_path, available) = providers::claude_location(&key.0, refresh);
+        let (dir, source) = providers::claude_config_dir(&key.1, refresh);
+        let out = vec![AiProviderInfo {
+            provider: AiProvider::Claude,
+            available,
+            location: bin.map(|b| b.to_string_lossy().into_owned()).unwrap_or_default(),
+            models: vec!["".into(), "haiku".into(), "sonnet".into(), "opus".into()],
+            custom_path,
+            config_dir_exists: dir.is_dir(),
+            config_dir: dir.to_string_lossy().into_owned(),
+            config_source: source.as_str().into(),
+        }];
+        *self.ai.providers.lock().unwrap() = Some((key, out.clone()));
         out
     }
 
@@ -645,8 +652,10 @@ impl Core {
         if cancel.load(Ordering::SeqCst) {
             return Err(err(ErrorCode::Canceled, "canceled"));
         }
+        let s = self.settings();
+        let cli = providers::claude_cli(&s.claude_path, &s.claude_config_dir)?;
         let mut stream = stream;
-        let r = providers::chat(model, effort, msgs, cancel, timeout, &mut |d| match d {
+        let r = providers::chat(&cli, model, effort, msgs, cancel, timeout, &mut |d| match d {
             Delta::Text(t) => {
                 if let Some(st) = stream.as_deref_mut() {
                     st.push(t, on_event)

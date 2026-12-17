@@ -14,7 +14,14 @@ use gpui_component::{Disableable as _, IconName, Sizable as _, WindowExt as _, h
 
 pub fn open_settings(window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| SettingsView::new(window, cx));
-    window.open_dialog(cx, move |dialog, _, _| dialog.w(px(660.)).title("Settings").child(view.clone()));
+    let focus = view.read(cx).focus.clone();
+    window.open_dialog(cx, move |dialog, _, _| {
+        let v = view.clone();
+        // without a close animation the inputs are dropped before their Blur, losing typed text
+        dialog.w(px(660.)).title("Settings").child(view.clone()).on_close(move |_, _, cx| v.update(cx, |v, cx| v.save_inputs(cx)))
+    });
+    // the dialog would focus the first input (a Claude path); opening Settings is not editing it
+    focus.focus(window, cx);
 }
 
 pub fn open_shortcuts(window: &mut Window, cx: &mut App) {
@@ -31,22 +38,54 @@ pub struct SettingsView {
     /// The Claude CLI, once detection finished.
     claude: Option<AiProviderInfo>,
     loaded: bool,
+    /// Bumped per detection, so an older, slower one does not overwrite a newer result.
+    detect_gen: u64,
+    focus: FocusHandle,
+    claude_path: Entity<InputState>,
+    config_dir: Entity<InputState>,
+    _subs: Vec<Subscription>,
+}
+
+/// Which Claude path setting.
+#[derive(Clone, Copy, PartialEq)]
+enum ClaudePath {
+    Cli,
+    ConfigDir,
 }
 
 impl SettingsView {
-    fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut this = SettingsView { claude: None, loaded: false };
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let s = state::settings(cx).clone();
+        let claude_path = cx.new(|cx| InputState::new(window, cx).placeholder("Auto-detect").default_value(s.claude_path.clone()));
+        let config_dir = cx.new(|cx| InputState::new(window, cx).placeholder("Auto-detect").default_value(s.claude_config_dir.clone()));
+        let save_on = |kind: ClaudePath| {
+            move |this: &mut Self, input: Entity<InputState>, ev: &InputEvent, cx: &mut Context<Self>| {
+                if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    let v = input.read(cx).value().to_string();
+                    this.save_path(kind, v, cx);
+                }
+            }
+        };
+        let subs = vec![cx.subscribe(&claude_path, save_on(ClaudePath::Cli)), cx.subscribe(&config_dir, save_on(ClaudePath::ConfigDir))];
+        let mut this = SettingsView { claude: None, loaded: false, detect_gen: 0, focus: cx.focus_handle(), claude_path, config_dir, _subs: subs };
         this.detect(false, cx);
         this
     }
 
-    /// Looks for the `claude` CLI on a background thread (`refresh` searches again).
+    /// Looks for the `claude` CLI and its config folder on a background thread (`refresh` searches again).
     fn detect(&mut self, refresh: bool, cx: &mut Context<Self>) {
         self.loaded = false;
-        let task = state::run(cx, move |core| state::guard(|| core.ai_providers(refresh)).unwrap_or_default());
+        self.detect_gen += 1;
+        let generation = self.detect_gen;
+        // the current settings, not the store: a path saved a moment ago may not be written yet
+        let settings = state::settings(cx).clone();
+        let task = state::run(cx, move |core| state::guard(|| core.ai_providers_with(&settings, refresh)).unwrap_or_default());
         cx.spawn(async move |this, cx| {
             let providers = task.await;
             this.update(cx, |this, cx| {
+                if this.detect_gen != generation {
+                    return;
+                }
                 this.claude = providers.into_iter().find(|p| p.provider == AiProvider::Claude);
                 this.loaded = true;
                 cx.notify();
@@ -56,6 +95,115 @@ impl SettingsView {
         .detach();
         cx.notify();
     }
+
+    fn input(&self, kind: ClaudePath) -> &Entity<InputState> {
+        match kind {
+            ClaudePath::Cli => &self.claude_path,
+            ClaudePath::ConfigDir => &self.config_dir,
+        }
+    }
+
+    /// Saves a custom path ("" = auto) and detects again with it.
+    fn save_path(&mut self, kind: ClaudePath, value: String, cx: &mut Context<Self>) {
+        let value = value.trim().to_string();
+        let s = state::settings(cx);
+        let current = match kind {
+            ClaudePath::Cli => &s.claude_path,
+            ClaudePath::ConfigDir => &s.claude_config_dir,
+        };
+        if *current == value {
+            return;
+        }
+        state::update_settings(cx, |s| match kind {
+            ClaudePath::Cli => s.claude_path = value,
+            ClaudePath::ConfigDir => s.claude_config_dir = value,
+        });
+        self.detect(false, cx);
+    }
+
+    /// Saves what is typed in both inputs but not yet saved by Enter or Blur.
+    fn save_inputs(&mut self, cx: &mut Context<Self>) {
+        for kind in [ClaudePath::Cli, ClaudePath::ConfigDir] {
+            let v = self.input(kind).read(cx).value().to_string();
+            self.save_path(kind, v, cx);
+        }
+    }
+
+    fn set_path(&mut self, kind: ClaudePath, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.input(kind).update(cx, |i, cx| i.set_value(value.clone(), window, cx));
+        self.save_path(kind, value, cx);
+    }
+
+    fn choose_path(&mut self, kind: ClaudePath, window: &mut Window, cx: &mut Context<Self>) {
+        let dir = kind == ClaudePath::ConfigDir;
+        let paths = cx.prompt_for_paths(PathPromptOptions { files: !dir, directories: dir, multiple: false, prompt: Some("Select".into()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            this.update_in(cx, |this, window, cx| this.set_path(kind, path.display().to_string(), window, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// A custom path input with Choose… and, when set, a button back to auto-detection.
+    fn path_input(&self, kind: ClaudePath, custom: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = match kind {
+            ClaudePath::Cli => "claude-cli",
+            ClaudePath::ConfigDir => "claude-config",
+        };
+        h_flex()
+            .w_full()
+            .gap(u(8.))
+            .child(div().flex_1().min_w_0().child(text_input(self.input(kind))))
+            .child(
+                Button::new(SharedString::from(format!("{id}-choose")))
+                    .label("Choose…")
+                    .outline()
+                    .h(u(32.))
+                    .on_click(cx.listener(move |this, _, window, cx| this.choose_path(kind, window, cx))),
+            )
+            .when(custom, |el| {
+                el.child(
+                    Button::new(SharedString::from(format!("{id}-auto")))
+                        .label("Auto")
+                        .ghost()
+                        .h(u(32.))
+                        .on_click(cx.listener(move |this, _, window, cx| this.set_path(kind, String::new(), window, cx))),
+                )
+            })
+    }
+}
+
+/// A setting with a status line under its label: (text, color, monospace).
+fn status_row(label: &str, ok: Option<bool>, status: (String, Hsla, bool), suffix: Option<&str>, action: Option<AnyElement>, cx: &App) -> Div {
+    let c = ui(cx);
+    let (text, color, mono) = status;
+    h_flex()
+        .w_full()
+        .min_h(u(44.))
+        .gap(u(16.))
+        .justify_between()
+        .child(
+            v_flex()
+                .min_w_0()
+                .flex_1()
+                .gap(u(2.))
+                .child(
+                    h_flex()
+                        .gap(u(8.))
+                        .child(div().text_size(u(14.)).text_color(c.text).child(label.to_string()))
+                        .when_some(ok, |el, ok| el.child(crate::shell_widgets::dot(if ok { c.success } else { c.warning }, 6.))),
+                )
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .gap(u(6.))
+                        .text_size(u(12.5))
+                        .child(div().min_w_0().text_color(color).when(mono, |el| el.font_family("Menlo").truncate()).child(text))
+                        .when_some(suffix, |el, s| el.child(div().flex_none().text_color(c.muted).child(s.to_string()))),
+                ),
+        )
+        .when_some(action, |el, a| el.child(div().flex_none().child(a)))
 }
 
 /// Value written to `ai_name_model` when tab naming by AI is off (the first words are used).
@@ -143,53 +291,60 @@ impl Render for SettingsView {
             state::update_settings(cx, |s| s.ai_name_model = v);
         });
 
-        // where the claude CLI is, or how to get it
-        let found = self.claude.as_ref().filter(|i| i.available).map(|i| i.location.clone());
-        let (cli_text, cli_color, cli_mono) = match (&found, self.loaded) {
-            (_, false) => ("Looking for the claude CLI…".to_string(), c.muted, false),
-            (Some(path), true) => (path.clone(), c.muted, true),
-            (None, true) => (
-                "Claude CLI not found. Install Claude Code (npm install -g @anthropic-ai/claude-code), run `claude` once to sign in, then check again.".to_string(),
-                c.warning,
-                false,
+        // where the claude CLI and its config folder are, or what is wrong with them
+        let info = self.claude.as_ref();
+        let (cli_ok, cli_status) = match info {
+            _ if !self.loaded => (None, ("Looking for Claude…".to_string(), c.muted, false)),
+            Some(i) if i.available => (Some(true), (i.location.clone(), c.muted, true)),
+            Some(i) if i.custom_path => (Some(false), (format!("Not found: {}", i.location), c.warning, false)),
+            _ => (
+                Some(false),
+                (
+                    "Claude CLI not found. Run `npm install -g @anthropic-ai/claude-code`, then `claude` once to sign in.".to_string(),
+                    c.warning,
+                    false,
+                ),
             ),
         };
-        let cli_row = h_flex()
+        let (dir_ok, dir_status, dir_suffix) = match info {
+            _ if !self.loaded => (None, ("Looking for config folder…".to_string(), c.muted, false), None),
+            None => (None, (String::new(), c.muted, false), None),
+            Some(i) if !i.config_dir_exists => (Some(false), (format!("Folder not found: {}", i.config_dir), c.warning, false), None),
+            Some(i) => (
+                Some(true),
+                (i.config_dir.clone(), c.muted, true),
+                match i.config_source.as_str() {
+                    "env" => Some("from CLAUDE_CONFIG_DIR"),
+                    "shell" => Some("from your shell"),
+                    "default" => Some("default"),
+                    _ => None,
+                },
+            ),
+        };
+        let recheck = Button::new("claude-recheck")
+            .label("Check again")
+            .ghost()
+            .small()
+            .h(u(28.))
+            .disabled(!self.loaded)
+            .on_click(cx.listener(|this, _, _, cx| this.detect(true, cx)))
+            .into_any_element();
+        let cli_row = v_flex()
             .w_full()
-            .min_h(u(44.))
-            .gap(u(16.))
-            .justify_between()
-            .child(
-                v_flex()
-                    .min_w_0()
-                    .flex_1()
-                    .gap(u(2.))
-                    .child(
-                        h_flex()
-                            .gap(u(8.))
-                            .child(div().text_size(u(14.)).text_color(c.text).child("Claude CLI"))
-                            .when(self.loaded, |el| el.child(crate::shell_widgets::dot(if found.is_some() { c.success } else { c.warning }, 6.))),
-                    )
-                    .child(
-                        div()
-                            .text_size(u(12.5))
-                            .text_color(cli_color)
-                            .when(cli_mono, |el| el.font_family("Menlo").truncate())
-                            .child(cli_text),
-                    ),
-            )
-            .child(
-                Button::new("claude-recheck")
-                    .label("Check again")
-                    .ghost()
-                    .small()
-                    .h(u(28.))
-                    .disabled(!self.loaded)
-                    .on_click(cx.listener(|this, _, _, cx| this.detect(true, cx))),
-            );
+            .gap(u(6.))
+            .pb(u(8.))
+            .child(status_row("Claude CLI", cli_ok, cli_status, None, Some(recheck), cx))
+            .child(self.path_input(ClaudePath::Cli, !s.claude_path.is_empty(), cx));
+        let config_row = v_flex()
+            .w_full()
+            .gap(u(6.))
+            .pb(u(8.))
+            .child(status_row("Claude config folder", dir_ok, dir_status, dir_suffix, None, cx))
+            .child(self.path_input(ClaudePath::ConfigDir, !s.claude_config_dir.is_empty(), cx));
 
         v_flex()
             .id("settings")
+            .track_focus(&self.focus)
             .w_full()
             .max_h(u(620.))
             .overflow_y_scroll()
@@ -255,6 +410,7 @@ impl Render for SettingsView {
                 cx,
             ))
             .child(cli_row)
+            .child(config_row)
             .child(row("Default model", Some("Model for questions, filters, fix and explain"), default_model, cx))
             .child(row("Tab names", Some("Names new console tabs from your first question (Off uses its first words)"), tab_names, cx))
             .child(div().pt(u(8.)).text_size(u(11.5)).text_color(c.placeholder).child(format!("Data: {}", crate::app::data_dir_label(cx))))

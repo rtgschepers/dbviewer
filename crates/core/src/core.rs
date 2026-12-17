@@ -712,7 +712,11 @@ impl Core {
     /// Installed/reachable AI providers with their models (cheap after the first call: cached;
     /// `refresh` re-detects).
     pub fn ai_providers(&self, refresh: bool) -> Vec<AiProviderInfo> {
-        self.ai_providers_impl(refresh)
+        self.ai_providers_impl(&self.settings(), refresh)
+    }
+    /// Like `ai_providers`, with the Claude paths from `settings` (not yet saved ones included).
+    pub fn ai_providers_with(&self, settings: &Settings, refresh: bool) -> Vec<AiProviderInfo> {
+        self.ai_providers_impl(settings, refresh)
     }
     /// Runs an AI task. Builds the schema context itself (picks relevant tables, FKs, pinned
     /// tables), streams progress through `on_event` (called on the calling thread). Cancel with
@@ -755,5 +759,17 @@ mod tests {
     fn settings_survive_a_bad_field() {
         let s = super::parse_settings(r#"{"theme":"light","pageSize":"lots","aiModel":"opus"}"#).unwrap();
         assert_eq!((s.theme.as_str(), s.page_size, s.ai_model.as_str()), ("light", 500, "opus"));
+    }
+
+    #[test]
+    fn settings_saved_before_the_claude_paths_still_load() {
+        let raw = r#"{"theme":"light","zoom":1.2,"density":"compact","pageSize":250,"nullStyle":"NULL","dateStyle":"iso","aiEnabled":true,
+            "aiModel":"sonnet","aiProvider":"claude","aiNameProvider":"claude","aiNameModel":"haiku","aiEffort":""}"#;
+        let s = super::parse_settings(raw).unwrap();
+        assert_eq!((s.page_size, s.ai_model.as_str()), (250, "sonnet"));
+        assert_eq!((s.claude_path.as_str(), s.claude_config_dir.as_str()), ("", ""));
+        // a bad value for a new field only resets that field
+        let s = super::parse_settings(r#"{"pageSize":1000,"claudePath":42,"claudeConfigDir":"~/c"}"#).unwrap();
+        assert_eq!((s.page_size, s.claude_path.as_str(), s.claude_config_dir.as_str()), (1000, "", "~/c"));
     }
 }

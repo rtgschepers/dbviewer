@@ -240,6 +240,10 @@ pub struct Settings {
     pub ai_name_model: String,
     /// Default thinking effort for the composer ("" = Claude's default).
     pub ai_effort: String,
+    /// Path of the `claude` CLI ("" = auto-detect).
+    pub claude_path: String,
+    /// Claude config folder, passed as CLAUDE_CONFIG_DIR ("" = auto: the env var, else ~/.claude).
+    pub claude_config_dir: String,
 }
 
 impl Settings {
@@ -262,6 +266,8 @@ impl Settings {
         }
         let name = self.ai_name_model.trim().to_string();
         self.ai_name_model = if name == Self::NAME_OFF || (!name.is_empty() && is_claude_model(&name)) { name } else { "haiku".into() };
+        self.claude_path = self.claude_path.trim().to_string();
+        self.claude_config_dir = self.claude_config_dir.trim().to_string();
         self
     }
 }
@@ -294,6 +300,8 @@ impl Default for Settings {
             ai_name_provider: AiProvider::Claude,
             ai_name_model: "haiku".into(),
             ai_effort: String::new(),
+            claude_path: String::new(),
+            claude_config_dir: String::new(),
         }
     }
 }
@@ -965,10 +973,17 @@ pub struct AiProviderInfo {
     pub provider: AiProvider,
     /// CLI found on PATH.
     pub available: bool,
-    /// Path of the CLI binary ("" when not found).
+    /// Path of the CLI binary ("" when not found); the custom path when one is set.
     pub location: String,
     /// Selectable models ("" first = the provider's default).
     pub models: Vec<String>,
+    /// `location` comes from Settings instead of detection.
+    pub custom_path: bool,
+    /// Folder the CLI keeps its login and settings in.
+    pub config_dir: String,
+    /// Where `config_dir` comes from: "custom" | "env" | "shell" | "default".
+    pub config_source: String,
+    pub config_dir_exists: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1086,5 +1101,14 @@ mod tests {
         let n = s.normalized();
         assert_eq!((n.ai_provider, n.ai_model.as_str(), n.ai_name_model.as_str()), (AiProvider::Claude, "sonnet", Settings::NAME_OFF));
         assert!(is_claude_model("claude-sonnet-4-5") && !is_claude_model("gpt-5"));
+    }
+
+    #[test]
+    fn claude_paths_default_to_auto_and_are_trimmed() {
+        let s: Settings = serde_json::from_str(r#"{"theme":"light","aiModel":"opus"}"#).unwrap();
+        assert_eq!((s.claude_path.as_str(), s.claude_config_dir.as_str()), ("", ""));
+        let s: Settings = serde_json::from_str(r#"{"claudePath":" /opt/claude ","claudeConfigDir":" ~/.claude-work\n"}"#).unwrap();
+        let n = s.normalized();
+        assert_eq!((n.claude_path.as_str(), n.claude_config_dir.as_str()), ("/opt/claude", "~/.claude-work"));
     }
 }

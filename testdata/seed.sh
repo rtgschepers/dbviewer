@@ -28,4 +28,6 @@ if [[ "$ONLY" == *postgres* ]]; then
   done
 fi
 
-go run ./testdata/seed -dir testdata -only "$ONLY"
+# the seeder is its own Go module
+dir="$PWD/testdata"
+(cd testdata/seed && go run . -dir "$dir" -only "$ONLY")

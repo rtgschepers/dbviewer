@@ -21,9 +21,6 @@ import (
 	"strings"
 	"time"
 
-	"dbviewer/internal/model"
-	"dbviewer/internal/store"
-
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
@@ -41,11 +38,7 @@ var allowedMySQL = map[string]bool{"dbviewer_dummy": true, "dbviewer_dummy_ro": 
 func main() {
 	dir := flag.String("dir", "testdata", "testdata directory (sqlite files are written here)")
 	only := flag.String("only", "mysql,postgres,sqlite", "comma separated engines to seed")
-	appdata := flag.Bool("appdata", true, "create testdata/appdata with sample projects/connections if it does not exist")
 	flag.Parse()
-	if *appdata {
-		must(seedAppData(*dir))
-	}
 
 	engines := map[string]bool{}
 	for _, e := range strings.Split(*only, ",") {
@@ -1154,48 +1147,5 @@ func report(label string, db *sql.DB, tableCountSQL string, d dialect, schema st
 		parts = append(parts, fmt.Sprintf("%s=%d", t, n))
 	}
 	fmt.Printf("%-34s %d tables+views (%s) in %s\n", label, tables, strings.Join(parts, " "), time.Since(start).Round(time.Millisecond))
-	return nil
-}
-
-// seedAppData creates the dev app-state dir (testdata/appdata) with two projects and
-// five connections to the dummy databases. Existing app data is left alone.
-func seedAppData(dir string) error {
-	appdir := filepath.Join(dir, "appdata")
-	if _, err := os.Stat(filepath.Join(appdir, "state.sqlite")); err == nil {
-		fmt.Printf("%-34s exists, left alone\n", appdir)
-		return nil
-	}
-	st, err := store.Open(appdir)
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-	ps, err := st.Projects()
-	if err != nil {
-		return err
-	}
-	shop := ps[0]
-	shop.Name = "Dummy shop"
-	if shop, err = st.SaveProject(shop); err != nil {
-		return err
-	}
-	other, err := st.SaveProject(model.Project{Name: "Other project"})
-	if err != nil {
-		return err
-	}
-	abs, _ := filepath.Abs(dir)
-	empty, pgpw := "", "dbviewer"
-	for _, c := range []model.ConnectionConfig{
-		{ProjectID: shop.ID, Name: "dummy (local mysql)", Driver: model.DriverMySQL, Socket: mysqlSocket, User: "root", Password: &empty, Database: "dbviewer_dummy", Color: model.ColorGreen},
-		{ProjectID: shop.ID, Name: "dummy_ro (production)", Driver: model.DriverMySQL, Socket: mysqlSocket, User: "root", Database: "dbviewer_dummy_ro", Color: model.ColorRed, ReadOnly: true},
-		{ProjectID: shop.ID, Name: "dummy (postgres)", Driver: model.DriverPostgres, Host: "127.0.0.1", Port: 55432, User: "postgres", Password: &pgpw, Database: "dbviewer_dummy", SSLMode: model.SSLDisable, Color: model.ColorBlue},
-		{ProjectID: shop.ID, Name: "dummy.sqlite", Driver: model.DriverSQLite, FilePath: filepath.Join(abs, "dummy.sqlite")},
-		{ProjectID: other.ID, Name: "cache.sqlite", Driver: model.DriverSQLite, FilePath: filepath.Join(abs, "cache.sqlite"), Color: model.ColorPurple},
-	} {
-		if _, err := st.SaveConnection(c); err != nil {
-			return err
-		}
-	}
-	fmt.Printf("%-34s 2 projects, 5 connections\n", appdir)
 	return nil
 }

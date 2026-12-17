@@ -1,6 +1,7 @@
 # Test data
 
-Dummy databases with the same Magento-like schema on MySQL, PostgreSQL and SQLite.
+Dummy databases with the same Magento-like schema on MySQL, PostgreSQL and SQLite, used by the
+live tests in `crates/core/tests/live.rs`. The seeder is a small Go program (`testdata/seed`, needs Go).
 (Re)create everything with:
 
     testdata/seed.sh                 # all engines
@@ -66,12 +67,3 @@ Postgres extras: schema `reporting` with `daily_sales` (date PK), `customer_ltv`
 (FK to `public.customer_entity`), `export_log` (timestamptz, jsonb, text[], uuid,
 identity PK), view `v_top_customers` and materialized view `mv_monthly_sales`.
 Table/column comments on `sales_order`.
-
-## App state for development
-
-`testdata/appdata/` is the app-state dir used by browser dev mode
-(`scripts/dev-browser.sh` sets `DBVIEWER_DATA_DIR` to it; secrets go to
-`testdata/appdata/secrets.json`, as in the app). seed.sh
-creates it with projects "Dummy shop" (4 connections) and "Other project"
-(cache.sqlite) when it does not exist; delete the directory and re-run seed.sh to reset.
-Go tests use a temporary data dir.

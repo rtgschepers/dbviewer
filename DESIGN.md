@@ -1,7 +1,7 @@
 # DB Viewer (Rust + GPUI) — design brief
 
-Port of the Go/Wails/Vue DB Viewer (still in this repo for reference: `internal/`, `frontend/src/`,
-`CONTRACT.md`, `README.md`) to **Rust + GPUI 0.3 + gpui-component 1.0**, with a complete visual
+Port of the Go/Wails/Vue DB Viewer (removed from this repo; its `internal/`, `frontend/src/` and
+`CONTRACT.md` are in the git history) to **Rust + GPUI 0.3 + gpui-component 1.0**, with a complete visual
 redesign in the style of Zed and Zed's **Delta** app (no need to copy the old look; the layout of
 sidebar / tabs / content / status bar is fine). Sister project with the same stack and conventions:
 `~/tools/slopman` (read its `src/` for working GPUI patterns).
